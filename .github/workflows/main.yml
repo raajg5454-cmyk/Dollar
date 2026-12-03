@@ -1,29 +1,18 @@
-Android APK
-
-on:
-  push:
-    branches: [ "main" ]
-  workflow_dispatch:
-
+name: Build Android APK
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      - name: Install dependencies & Build Web
+      - name: Build Web
         run: |
           npm install --legacy-peer-deps
           npm run build
-
-      - name: Generate Full Android Project & Keep Permissions
+      - name: Setup Android
         run: |
           mkdir -p backup_android
           cp -r android/* backup_android/ 2>/dev/null || true
@@ -34,21 +23,16 @@ jobs:
           cp -rf backup_android/app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml 2>/dev/null || true
           cp -rf backup_android/app/src/main/java/* android/app/src/main/java/ 2>/dev/null || true
           npx cap sync android
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
-
-      - name: Build Android APK
+          java-version: '21'
+      - name: Build APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: RemoteScreen-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
