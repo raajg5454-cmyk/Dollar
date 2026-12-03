@@ -20,7 +20,7 @@ jobs:
 
       - name: Install dependencies & Build Web
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Sync Capacitor (if configured)
@@ -33,11 +33,18 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Build Android APK
         run: |
           cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
