@@ -13,10 +13,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install dependencies & Build Web
         run: |
@@ -27,9 +27,9 @@ jobs:
         run: |
           mkdir -p backup_android
           cp -r android/* backup_android/ 2>/dev/null || true
-          rm -rf android
+          rm -rf android capacitor.config.*
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
-          npx cap init "RemoteScreen" "com.dollar.remotescreen" --web-dir=dist || true
+          echo '{"appId":"com.dollar.remotescreen","appName":"RemoteScreen","webDir":"dist"}' > capacitor.config.json
           npx cap add android
           cp -rf backup_android/app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml 2>/dev/null || true
           cp -rf backup_android/app/src/main/java/* android/app/src/main/java/ 2>/dev/null || true
