@@ -86,7 +86,8 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
             </div>
 
             <a
-              href="https://github.com"
+              href="https://github.com/raajg5454-cmyk/Dollar/releases/download/v1.0/RemoteScreen.apk"
+              download="RemoteScreen.apk"
               target="_blank"
               rel="noopener noreferrer"
               className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 via-green-500 to-teal-500 hover:from-emerald-400 hover:via-green-400 hover:to-teal-400 text-white text-sm font-extrabold shadow-md shadow-emerald-500/30 ring-1 ring-emerald-300/60 flex items-center justify-center gap-2.5 transition-all"

@@ -15,7 +15,8 @@ export function AndroidApkTopBanner() {
         </div>
 
         <a
-          href="https://github.com"
+          href="https://github.com/raajg5454-cmyk/Dollar/releases/download/v1.0/RemoteScreen.apk"
+          download="RemoteScreen.apk"
           target="_blank"
           rel="noopener noreferrer"
           className="min-h-[38px] px-4 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white text-xs sm:text-sm font-bold shadow-sm inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-all"

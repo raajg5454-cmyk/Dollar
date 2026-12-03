@@ -305,6 +305,9 @@ async function startServer() {
         allowedHosts: true,
         ws: { server },
       },
+      legacy: {
+        skipWebSocketTokenCheck: true,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
