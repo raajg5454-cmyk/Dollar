@@ -28,6 +28,7 @@ import {
   maskPhoneNumber,
   SupportMessage,
   SupportRequest,
+  toMillis,
   UserPrivateInfo,
   UserProfile,
 } from '../types';
@@ -511,8 +512,8 @@ export function subscribeToUserRequests(
       const items = snap.docs
         .map((d) => d.data() as SupportRequest)
         .sort((a, b) => {
-          const at = a.createdAt?.toMillis() ?? 0;
-          const bt = b.createdAt?.toMillis() ?? 0;
+          const at = toMillis(a.createdAt);
+          const bt = toMillis(b.createdAt);
           return bt - at;
         });
       onUpdate(items);
@@ -532,8 +533,8 @@ export function subscribeToAllRequestsAdmin(
       const items = snap.docs
         .map((d) => d.data() as SupportRequest)
         .sort((a, b) => {
-          const at = a.createdAt?.toMillis() ?? 0;
-          const bt = b.createdAt?.toMillis() ?? 0;
+          const at = toMillis(a.createdAt);
+          const bt = toMillis(b.createdAt);
           return bt - at;
         });
       onUpdate(items);
@@ -553,8 +554,8 @@ export function subscribeToAllUsersAdmin(
       const items = snap.docs
         .map((d) => d.data() as UserProfile)
         .sort((a, b) => {
-          const at = a.createdAt?.toMillis() ?? 0;
-          const bt = b.createdAt?.toMillis() ?? 0;
+          const at = toMillis(a.createdAt);
+          const bt = toMillis(b.createdAt);
           return bt - at;
         });
       onUpdate(items);

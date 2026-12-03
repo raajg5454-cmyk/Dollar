@@ -1,4 +1,4 @@
-import { auth } from '../firebase';
+import { getActiveAuthToken } from './dataService';
 import { signalingService } from './signalingService';
 
 export interface StreamStats {
@@ -15,10 +15,11 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 
 export async function fetchIceServers(): Promise<RTCIceServer[]> {
   try {
-    const token = await auth.currentUser?.getIdToken();
+    const token = await getActiveAuthToken();
     if (!token) return DEFAULT_ICE_SERVERS;
     const res = await fetch('/api/ice-config', {
       headers: { Authorization: `Bearer ${token}` },
+      credentials: 'include',
     });
     if (!res.ok) return DEFAULT_ICE_SERVERS;
     const data = (await res.json()) as { iceServers?: RTCIceServer[] };
@@ -190,7 +191,7 @@ export class WebRtcSessionManager {
   async startUserScreenShare(requestId: string): Promise<{ mode: 'android_apk' | 'browser'; stream: MediaStream | null }> {
     // 1. Check Native Android Kotlin Bridge (MediaProjection + Foreground Service)
     if (typeof window !== 'undefined' && window.AndroidScreenShare) {
-      const token = (await auth.currentUser?.getIdToken()) || '';
+      const token = (await getActiveAuthToken()) || '';
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws`;
 

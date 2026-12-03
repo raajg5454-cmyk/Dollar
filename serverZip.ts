@@ -43,6 +43,7 @@ const EXCLUDED_NAMES = new Set([
   'dev-dist',
   '.git',
   '.aistudio',
+  '.data',
   'workspace',
   'bun.lock',
   'package-lock.json',

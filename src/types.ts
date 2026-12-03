@@ -10,30 +10,42 @@ export type SupportStatus =
   | 'completed'
   | 'cancelled';
 
+export type AppTimestamp = Timestamp | number | null;
+
+export interface AppSessionUser {
+  uid: string;
+  displayName: string;
+  phoneNumber: string;
+  email: string;
+  authProvider: 'mobile' | 'google';
+  isAdmin: boolean;
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
   devicePlatform: DevicePlatform;
   isOnline: boolean;
   isBlocked: boolean;
-  lastSeenAt: Timestamp | null;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  lastSeenAt: AppTimestamp;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface UserPrivateInfo {
   uid: string;
   phoneNumber: string;
   email: string;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface AdminUser {
   uid: string;
   email: string;
+  phoneNumber?: string;
   displayName: string;
-  createdAt: Timestamp | null;
+  createdAt: AppTimestamp;
 }
 
 export interface SupportRequest {
@@ -41,6 +53,7 @@ export interface SupportRequest {
   userId: string;
   userDisplayName: string;
   userPhoneMasked: string;
+  userPhoneFull?: string;
   issueTitle: string;
   issueDescription: string;
   deviceType: DevicePlatform;
@@ -54,8 +67,8 @@ export interface SupportRequest {
   durationSeconds: number;
   startedAtMs: number;
   endedAtMs: number;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: AppTimestamp;
+  updatedAt: AppTimestamp;
 }
 
 export interface SupportMessage {
@@ -65,7 +78,7 @@ export interface SupportMessage {
   senderName: string;
   senderRole: 'user' | 'admin';
   text: string;
-  createdAt: Timestamp | null;
+  createdAt: AppTimestamp;
 }
 
 export interface AndroidScreenShareBridge {
@@ -93,6 +106,10 @@ export function clampString(val: string, maxLen: number): string {
 export function generateSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+export function normalizePhoneDigits(phone: string): string {
+  return phone.replace(/[^\d]/g, '');
 }
 
 export function maskPhoneNumber(phone: string): string {
@@ -131,10 +148,19 @@ export function formatDuration(seconds: number): string {
   return `${mm}:${ss}`;
 }
 
-export function formatTimestamp(ts: Timestamp | null | undefined): string {
+export function toMillis(ts: AppTimestamp | undefined): number {
+  if (typeof ts === 'number') return ts;
+  if (ts && typeof ts === 'object' && typeof ts.toMillis === 'function') {
+    return ts.toMillis();
+  }
+  return 0;
+}
+
+export function formatTimestamp(ts: AppTimestamp | undefined): string {
   if (!ts) return 'Just now';
   try {
-    return ts.toDate().toLocaleString(undefined, {
+    const date = typeof ts === 'number' ? new Date(ts) : ts.toDate();
+    return date.toLocaleString(undefined, {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',

@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import { onAuthStateChanged } from 'firebase/auth';
 import { auth, testFirestoreConnection } from './firebase';
 import {
-  checkIsAdmin,
-  ensureUserProfile,
-  subscribeToUserProfile,
-} from './services/firestoreService';
-import { UserProfile } from './types';
+  AuthSessionPayload,
+  onAppSessionChange,
+  restoreServerSession,
+  subscribeToCurrentProfile,
+  syncFirebaseUserToBackend,
+} from './services/dataService';
+import { UserPrivateInfo, UserProfile } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SplashScreen } from './components/BrandLogo';
 import { AuthScreen } from './components/AuthScreen';
@@ -16,10 +18,9 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 
 function MainRouter() {
   const [initializing, setInitializing] = useState(true);
-  const [profileReady, setProfileReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [session, setSession] = useState<AuthSessionPayload | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
   const [firestoreConnected, setFirestoreConnected] = useState(true);
   const [viewMode, setViewMode] = useState<'user' | 'admin'>(() => {
     if (typeof window !== 'undefined' && window.location.hash.startsWith('#/admin')) {
@@ -30,47 +31,66 @@ function MainRouter() {
 
   useEffect(() => {
     let active = true;
-    const minSplash = new Promise((resolve) => window.setTimeout(resolve, 700));
+    const minSplash = new Promise((resolve) => window.setTimeout(resolve, 600));
     const dbCheck = testFirestoreConnection().then((ok) => {
       if (active) setFirestoreConnected(ok);
     });
 
-    const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+    const unsubAppSession = onAppSessionChange((nextSession) => {
       if (!active) return;
-      setUser(firebaseUser);
-      if (firebaseUser) {
-        setProfileReady(false);
-        try {
-          await ensureUserProfile(firebaseUser);
-          const adminFlag = await checkIsAdmin(firebaseUser);
-          if (active) {
-            setIsAdmin(adminFlag);
-            setProfileReady(true);
-          }
-        } catch (err) {
-          console.error('Auth bootstrap error:', err);
-          if (active) setProfileReady(true);
-        }
+      setSession(nextSession);
+      if (nextSession) {
+        setProfile(nextSession.profile);
+        setPrivateInfo(nextSession.privateInfo);
       } else {
         setProfile(null);
-        setIsAdmin(false);
-        setProfileReady(false);
+        setPrivateInfo(null);
       }
-      await Promise.all([minSplash, dbCheck]);
-      if (active) setInitializing(false);
+    });
+
+    const bootstrapAuth = async () => {
+      await restoreServerSession();
+
+      let firstAuthEventHandled = false;
+      const unsubFirebase = onAuthStateChanged(auth, async (firebaseUser) => {
+        if (!active) return;
+        if (firebaseUser) {
+          try {
+            await syncFirebaseUserToBackend(firebaseUser);
+          } catch (err) {
+            console.error('Google account server sync error:', err);
+          }
+        }
+        if (!firstAuthEventHandled) {
+          firstAuthEventHandled = true;
+          await Promise.all([minSplash, dbCheck]);
+          if (active) setInitializing(false);
+        }
+      });
+
+      return unsubFirebase;
+    };
+
+    let unsubFirebaseFn: (() => void) | undefined;
+    void bootstrapAuth().then((fn) => {
+      unsubFirebaseFn = fn;
     });
 
     return () => {
       active = false;
-      unsubAuth();
+      unsubAppSession();
+      unsubFirebaseFn?.();
     };
   }, []);
 
   useEffect(() => {
-    if (!user || !profileReady) return;
-    const unsubProfile = subscribeToUserProfile(user.uid, setProfile);
+    if (!session?.sessionUser.uid) return;
+    const unsubProfile = subscribeToCurrentProfile((nextProfile, nextPrivate) => {
+      if (nextProfile) setProfile(nextProfile);
+      if (nextPrivate) setPrivateInfo(nextPrivate);
+    });
     return () => unsubProfile();
-  }, [user?.uid, profileReady]);
+  }, [session?.sessionUser.uid]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -84,18 +104,20 @@ function MainRouter() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  if (initializing || (user && !profileReady)) {
+  if (initializing) {
     return <SplashScreen />;
   }
 
-  if (!user) {
+  if (!session) {
     return <AuthScreen />;
   }
+
+  const isAdmin = session.sessionUser.isAdmin;
 
   if (viewMode === 'admin' && isAdmin) {
     return (
       <AdminConsole
-        user={user}
+        session={session}
         onSwitchToUserApp={() => {
           window.location.hash = '#/';
           setViewMode('user');
@@ -110,8 +132,10 @@ function MainRouter() {
         <div className="max-w-md w-full rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center space-y-4">
           <h2 className="text-lg font-bold text-[#0B1D39]">Admin Access Required</h2>
           <p className="text-sm text-slate-600">
-            Your signed-in account ({user.email || user.uid}) does not have administrator
-            privileges. Only authorized support administrators can access the Admin Console.
+            Your signed-in account (
+            {session.sessionUser.phoneNumber || session.sessionUser.email || session.sessionUser.uid}
+            ) does not have administrator privileges. Only authorized support administrators can
+            access the Admin Console.
           </p>
           <button
             type="button"
@@ -130,8 +154,9 @@ function MainRouter() {
 
   return (
     <UserApp
-      user={user}
+      session={session}
       profile={profile}
+      privateInfo={privateInfo}
       isAdmin={isAdmin}
       firestoreConnected={firestoreConnected}
       onSwitchToAdmin={() => {

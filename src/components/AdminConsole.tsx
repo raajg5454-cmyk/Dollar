@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { User, signOut } from 'firebase/auth';
 import {
   LayoutDashboard,
   Headphones,
@@ -23,23 +22,24 @@ import {
   CheckCircle2,
   MonitorPlay,
   Download,
+  KeyRound,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import {
   acceptSupportRequest,
+  AuthSessionPayload,
   endSupportSession,
-  getUserPrivateInfo,
-  grantAdminAccess,
+  getActiveAuthToken,
+  logoutUnified,
   rejectSupportRequest,
-  revokeAdminAccess,
+  resetUserPasswordAdmin,
   sendSupportMessage,
+  setAdminRole,
   setUserBlockedStatus,
-  subscribeToAdminsList,
-  subscribeToAllRequestsAdmin,
-  subscribeToAllUsersAdmin,
+  subscribeToAdminUsersDirectory,
   subscribeToSessionMessages,
+  subscribeToSupportRequests,
   updateUserPresence,
-} from '../services/firestoreService';
+} from '../services/dataService';
 import { signalingService, WsConnectionStatus } from '../services/signalingService';
 import { StreamStats, webrtcManager } from '../services/webrtcService';
 import {
@@ -48,6 +48,7 @@ import {
   formatTimestamp,
   SupportMessage,
   SupportRequest,
+  toMillis,
   UserPrivateInfo,
   UserProfile,
 } from '../types';
@@ -57,11 +58,12 @@ import { triggerZipDownload } from '../utils/downloadZip';
 type AdminTab = 'overview' | 'live' | 'users' | 'history' | 'settings';
 
 interface AdminConsoleProps {
-  user: User;
+  session: AuthSessionPayload;
   onSwitchToUserApp: () => void;
 }
 
-export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
+export function AdminConsole({ session, onSwitchToUserApp }: AdminConsoleProps) {
+  const user = session.sessionUser;
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>(signalingService.getStatus());
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
@@ -87,6 +89,8 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
   const [sessionElapsedSec, setSessionElapsedSec] = useState(0);
   const [rejectTargetId, setRejectTargetId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [resetTargetUser, setResetTargetUser] = useState<UserProfile | null>(null);
+  const [resetPasswordInput, setResetPasswordInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // User & History filters
@@ -102,53 +106,23 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const unsubUsers = subscribeToAllUsersAdmin(setAllUsers);
-    const unsubReqs = subscribeToAllRequestsAdmin(setAllRequests);
-    const unsubAdmins = subscribeToAdminsList(setAdminUsers);
+    const unsubDir = subscribeToAdminUsersDirectory(({ users, privateInfos, admins }) => {
+      setAllUsers(users);
+      setUserPrivateMap(privateInfos);
+      setAdminUsers(admins);
+    });
+    const unsubReqs = subscribeToSupportRequests(setAllRequests);
     return () => {
-      unsubUsers();
+      unsubDir();
       unsubReqs();
-      unsubAdmins();
     };
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const missing = allUsers.filter((u) => !userPrivateMap[u.uid]);
-    if (missing.length === 0) return;
-
-    Promise.all(
-      missing.map(async (u) => {
-        try {
-          const info = await getUserPrivateInfo(u.uid);
-          return info ? [u.uid, info] : null;
-        } catch {
-          return null;
-        }
-      })
-    ).then((results) => {
-      if (!active) return;
-      const updates: Record<string, UserPrivateInfo> = {};
-      results.forEach((entry) => {
-        if (entry) {
-          updates[entry[0] as string] = entry[1] as UserPrivateInfo;
-        }
-      });
-      if (Object.keys(updates).length > 0) {
-        setUserPrivateMap((prev) => ({ ...prev, ...updates }));
-      }
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [allUsers]);
-
-  useEffect(() => {
     const unsubStatus = signalingService.onStatusChange(setWsStatus);
     let mounted = true;
-    user.getIdToken().then((token) => {
-      if (mounted) {
+    void getActiveAuthToken().then((token) => {
+      if (mounted && token) {
         signalingService.connect(token, 'admin');
       }
     });
@@ -164,7 +138,7 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
       unsubStatus();
       unsubEvents();
     };
-  }, [user]);
+  }, [user.uid]);
 
   const selectedRequest = useMemo(
     () => allRequests.find((r) => r.requestId === selectedReqId) || null,
@@ -287,7 +261,7 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
           : `Session ${r.status}`,
       subtitle: `${r.userDisplayName} · ${formatTimestamp(r.updatedAt || r.createdAt)}`,
       kind: r.status === 'completed' ? 'completed' : 'request',
-      ts: (r.updatedAt || r.createdAt)?.toMillis() ?? 0,
+      ts: toMillis(r.updatedAt || r.createdAt),
     }));
 
     const userEvents = allUsers.slice(0, 3).map((u) => ({
@@ -295,7 +269,7 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
       title: 'User account active',
       subtitle: `${u.displayName} · ${formatTimestamp(u.createdAt)}`,
       kind: 'user',
-      ts: u.createdAt?.toMillis() ?? 0,
+      ts: toMillis(u.createdAt),
     }));
 
     return [...reqEvents, ...userEvents].sort((a, b) => b.ts - a.ts).slice(0, 6);
@@ -328,11 +302,7 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
   const handleAccept = async (req: SupportRequest) => {
     setErrorMsg(null);
     try {
-      await acceptSupportRequest(
-        req.requestId,
-        user.uid,
-        user.displayName || user.email || 'Support Admin'
-      );
+      await acceptSupportRequest(req.requestId);
       setSelectedReqId(req.requestId);
       setActiveTab('live');
       signalingService.joinRoom(req.requestId);
@@ -347,12 +317,7 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
     if (!rejectTargetId) return;
     setErrorMsg(null);
     try {
-      await rejectSupportRequest(
-        rejectTargetId,
-        user.uid,
-        user.displayName || user.email || 'Support Admin',
-        rejectReason
-      );
+      await rejectSupportRequest(rejectTargetId, rejectReason);
       signalingService.send({ type: 'session:rejected', requestId: rejectTargetId });
       setRejectTargetId(null);
       setRejectReason('');
@@ -399,12 +364,15 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
     setChatInput('');
     setSendingChat(true);
     try {
-      await sendSupportMessage({
+      const msg = await sendSupportMessage({
         requestId: selectedRequest.requestId,
-        senderId: user.uid,
-        senderName: user.displayName || 'Support Admin',
         senderRole: 'admin',
         text,
+      });
+      signalingService.send({
+        type: 'chat:message',
+        requestId: selectedRequest.requestId,
+        messageId: msg.messageId,
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to send message.');
@@ -426,35 +394,34 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
     setErrorMsg(null);
     const currentlyAdmin = adminUsers.some((a) => a.uid === target.uid);
     try {
-      const priv = userPrivateMap[target.uid];
-      if (currentlyAdmin) {
-        await revokeAdminAccess(target.uid);
-      } else {
-        await grantAdminAccess(target, priv?.email || priv?.phoneNumber || target.displayName);
-      }
-      const token = await user.getIdToken();
-      await fetch('/api/admin/sync-admin', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ uid: target.uid, grant: !currentlyAdmin }),
-      });
+      await setAdminRole(target.uid, !currentlyAdmin);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update admin role.');
+    }
+  };
+
+  const handleConfirmResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTargetUser) return;
+    setErrorMsg(null);
+    if (resetPasswordInput.length < 6) {
+      setErrorMsg('New password must be at least 6 characters.');
+      return;
+    }
+    try {
+      await resetUserPasswordAdmin(resetTargetUser.uid, resetPasswordInput);
+      setResetTargetUser(null);
+      setResetPasswordInput('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to reset user password.');
     }
   };
 
   const handleLogout = async () => {
     webrtcManager.destroyAll();
     signalingService.disconnect();
-    try {
-      await updateUserPresence(user.uid, false);
-    } catch {
-      // ignore
-    }
-    await signOut(auth);
+    await updateUserPresence(false);
+    await logoutUnified();
   };
 
   const spotlightRequest =
@@ -1197,6 +1164,17 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                             </button>
                             <button
                               type="button"
+                              onClick={() => {
+                                setResetTargetUser(u);
+                                setResetPasswordInput('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              Reset Pass
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleToggleBlock(u)}
                               className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 ${
                                 u.isBlocked
@@ -1348,8 +1326,9 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                 </div>
                 <ul className="text-sm text-slate-600 space-y-2 list-disc list-inside">
                   <li>
-                    <strong>Mobile/Password Auth</strong>: Enable <em>Email/Password</em> in
-                    Firebase Console &rarr; Authentication &rarr; Sign-in method.
+                    <strong>Mobile/Password Auth</strong>: Direct Mobile Number + Password + Confirm
+                    Password registration and login is active with server-side salted scrypt
+                    hashing and real-time admin sync.
                   </li>
                   <li>
                     <strong>TURN Server</strong>: Set{' '}
@@ -1404,6 +1383,53 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                 className="min-h-[42px] px-4 rounded-xl bg-red-600 text-white text-xs font-bold"
               >
                 Confirm Reject
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Admin Reset User Password Modal */}
+      {resetTargetUser && (
+        <div className="fixed inset-0 z-50 bg-[#0B1D39]/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmResetPassword}
+            className="bg-white rounded-3xl max-w-md w-full p-6 border border-slate-200 space-y-4"
+          >
+            <h3 className="text-lg font-extrabold text-[#0B1D39]">Reset User Password</h3>
+            <p className="text-sm text-slate-600">
+              Set a new temporary password for{' '}
+              <span className="font-bold text-[#0B1D39]">{resetTargetUser.displayName}</span> (
+              <span className="font-mono">
+                {userPrivateMap[resetTargetUser.uid]?.phoneNumber || resetTargetUser.uid}
+              </span>
+              ).
+            </p>
+            <input
+              type="password"
+              value={resetPasswordInput}
+              onChange={(e) => setResetPasswordInput(e.target.value)}
+              placeholder="New password (min 6 characters)"
+              minLength={6}
+              required
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setResetTargetUser(null);
+                  setResetPasswordInput('');
+                }}
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-bold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[42px] px-4 rounded-xl bg-[#1652E5] text-white text-xs font-bold"
+              >
+                Update Password
               </button>
             </div>
           </form>

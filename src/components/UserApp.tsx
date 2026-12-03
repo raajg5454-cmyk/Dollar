@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { User, signOut } from 'firebase/auth';
 import {
   MonitorUp,
   MessageSquare,
@@ -27,20 +26,21 @@ import {
   X,
   Download,
 } from 'lucide-react';
-import { auth } from '../firebase';
 import {
+  AuthSessionPayload,
   createSupportRequest,
   endSupportSession,
-  getUserPrivateInfo,
+  getActiveAuthToken,
   grantConsentAndStartSharing,
+  logoutUnified,
   sendSupportMessage,
   stopScreenSharingInSession,
   subscribeToSessionMessages,
-  subscribeToUserRequests,
+  subscribeToSupportRequests,
   updateSessionVoiceState,
   updateUserAccountDetails,
   updateUserPresence,
-} from '../services/firestoreService';
+} from '../services/dataService';
 import { signalingService, WsConnectionStatus } from '../services/signalingService';
 import { isDisplayMediaSupported, webrtcManager } from '../services/webrtcService';
 import {
@@ -59,31 +59,35 @@ import { AndroidApkTopBanner } from './AndroidApkTopBanner';
 type UserTab = 'home' | 'support' | 'history' | 'account';
 
 interface UserAppProps {
-  user: User;
+  session: AuthSessionPayload;
   profile: UserProfile | null;
+  privateInfo: UserPrivateInfo | null;
   isAdmin: boolean;
   firestoreConnected: boolean;
   onSwitchToAdmin: () => void;
 }
 
 export function UserApp({
-  user,
+  session,
   profile,
+  privateInfo,
   isAdmin,
   firestoreConnected,
   onSwitchToAdmin,
 }: UserAppProps) {
+  const user = session.sessionUser;
   const [activeTab, setActiveTab] = useState<UserTab>('home');
   const [mobileSupportPane, setMobileSupportPane] = useState<'screen' | 'chat'>('screen');
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>(signalingService.getStatus());
   const [requests, setRequests] = useState<SupportRequest[]>([]);
-  const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
   const [showFaqModal, setShowFaqModal] = useState(false);
 
   // New request form state
   const [issueTitle, setIssueTitle] = useState('');
   const [issueDescription, setIssueDescription] = useState('');
-  const [requestPhone, setRequestPhone] = useState('');
+  const [requestPhone, setRequestPhone] = useState(
+    privateInfo?.phoneNumber || user.phoneNumber || ''
+  );
   const [submittingRequest, setSubmittingRequest] = useState(false);
 
   // Active session & WebRTC state
@@ -105,8 +109,8 @@ export function UserApp({
 
   // Account edit form
   const [editName, setEditName] = useState(profile?.displayName || user.displayName || '');
-  const [editPhone, setEditPhone] = useState('');
-  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState(privateInfo?.phoneNumber || user.phoneNumber || '');
+  const [editEmail, setEditEmail] = useState(privateInfo?.email || user.email || '');
   const [savingAccount, setSavingAccount] = useState(false);
   const [accountSavedMsg, setAccountSavedMsg] = useState<string | null>(null);
 
@@ -123,24 +127,13 @@ export function UserApp({
     [requests]
   );
 
-  // Load private PII info (phone & recovery email)
   useEffect(() => {
-    let active = true;
-    getUserPrivateInfo(user.uid)
-      .then((info) => {
-        if (!active || !info) return;
-        setPrivateInfo(info);
-        setEditPhone(info.phoneNumber || '');
-        setRequestPhone(info.phoneNumber || '');
-        setEditEmail(info.email || '');
-      })
-      .catch(() => {
-        // handled by service
-      });
-    return () => {
-      active = false;
-    };
-  }, [user.uid]);
+    if (privateInfo) {
+      setEditPhone((prev) => prev || privateInfo.phoneNumber || '');
+      setRequestPhone((prev) => prev || privateInfo.phoneNumber || '');
+      setEditEmail((prev) => prev || privateInfo.email || '');
+    }
+  }, [privateInfo]);
 
   useEffect(() => {
     if (profile?.displayName) {
@@ -150,7 +143,7 @@ export function UserApp({
 
   // Subscribe to user's support requests
   useEffect(() => {
-    const unsub = subscribeToUserRequests(user.uid, (items) => {
+    const unsub = subscribeToSupportRequests((items) => {
       setRequests(items);
     });
     return () => unsub();
@@ -161,8 +154,8 @@ export function UserApp({
     const unsubStatus = signalingService.onStatusChange(setWsStatus);
     let mounted = true;
 
-    user.getIdToken().then((token) => {
-      if (mounted) {
+    void getActiveAuthToken().then((token) => {
+      if (mounted && token) {
         signalingService.connect(token, 'user');
       }
     });
@@ -287,7 +280,6 @@ export function UserApp({
     try {
       if (cleanPhone && cleanPhone !== (privateInfo?.phoneNumber || '')) {
         await updateUserAccountDetails(
-          user.uid,
           profile?.displayName || user.displayName || 'Support User',
           cleanPhone,
           privateInfo?.email || ''
@@ -295,7 +287,6 @@ export function UserApp({
         setEditPhone(cleanPhone);
       }
       const created = await createSupportRequest({
-        userId: user.uid,
         userDisplayName: profile?.displayName || user.displayName || 'Support User',
         phoneNumber: cleanPhone,
         issueTitle: issueTitle.trim() || 'Screen Sharing Support Request',
@@ -372,14 +363,10 @@ export function UserApp({
         await webrtcManager.enableVoiceAudio(activeRequest.requestId, 'user');
         setVoiceEnabled(true);
         setVoiceMuted(false);
-        const currentStatus = activeRequest.screenSharingActive ? 'sharing_active' : 'accepted';
         const startedMs = activeRequest.startedAtMs > 0 ? activeRequest.startedAtMs : Date.now();
         await updateSessionVoiceState(
           activeRequest.requestId,
           true,
-          activeRequest.consentGranted,
-          activeRequest.screenSharingActive,
-          currentStatus,
           startedMs
         );
       } else {
@@ -422,8 +409,6 @@ export function UserApp({
     try {
       const msg = await sendSupportMessage({
         requestId: activeRequest.requestId,
-        senderId: user.uid,
-        senderName: profile?.displayName || user.displayName || 'Support User',
         senderRole: 'user',
         text,
       });
@@ -444,7 +429,7 @@ export function UserApp({
     setSavingAccount(true);
     setAccountSavedMsg(null);
     try {
-      await updateUserAccountDetails(user.uid, editName, editPhone, editEmail);
+      await updateUserAccountDetails(editName, editPhone, editEmail);
       setAccountSavedMsg('Account settings saved.');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to save account settings.');
@@ -456,12 +441,8 @@ export function UserApp({
   const handleLogout = async () => {
     webrtcManager.destroyAll();
     signalingService.disconnect();
-    try {
-      await updateUserPresence(user.uid, false);
-    } catch {
-      // ignore
-    }
-    await signOut(auth);
+    await updateUserPresence(false);
+    await logoutUnified();
   };
 
   const displaySupported = isDisplayMediaSupported();
