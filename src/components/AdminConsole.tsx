@@ -29,9 +29,12 @@ import {
   acceptSupportRequest,
   endSupportSession,
   getUserPrivateInfo,
+  grantAdminAccess,
   rejectSupportRequest,
+  revokeAdminAccess,
   sendSupportMessage,
   setUserBlockedStatus,
+  subscribeToAdminsList,
   subscribeToAllRequestsAdmin,
   subscribeToAllUsersAdmin,
   subscribeToSessionMessages,
@@ -40,6 +43,7 @@ import {
 import { signalingService, WsConnectionStatus } from '../services/signalingService';
 import { StreamStats, webrtcManager } from '../services/webrtcService';
 import {
+  AdminUser,
   formatDuration,
   formatTimestamp,
   SupportMessage,
@@ -61,6 +65,7 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>(signalingService.getStatus());
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
   const [userPrivateMap, setUserPrivateMap] = useState<Record<string, UserPrivateInfo>>({});
   const [allRequests, setAllRequests] = useState<SupportRequest[]>([]);
   const [wsOnlineUids, setWsOnlineUids] = useState<string[]>([]);
@@ -99,9 +104,11 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
   useEffect(() => {
     const unsubUsers = subscribeToAllUsersAdmin(setAllUsers);
     const unsubReqs = subscribeToAllRequestsAdmin(setAllRequests);
+    const unsubAdmins = subscribeToAdminsList(setAdminUsers);
     return () => {
       unsubUsers();
       unsubReqs();
+      unsubAdmins();
     };
   }, []);
 
@@ -240,6 +247,16 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
+  const permissionGrantedRequests = useMemo(
+    () =>
+      allRequests.filter(
+        (r) =>
+          r.consentGranted &&
+          (r.status === 'sharing_active' || r.status === 'accepted')
+      ),
+    [allRequests]
+  );
+
   const metrics = useMemo(() => {
     const onlineSet = new Set(wsOnlineUids);
     allUsers.forEach((u) => {
@@ -249,12 +266,13 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
       totalUsers: allUsers.length,
       onlineUsers: onlineSet.size,
       pendingRequests: allRequests.filter((r) => r.status === 'pending').length,
+      permissionGrantedCount: permissionGrantedRequests.length,
       activeSessions: allRequests.filter(
         (r) => r.status === 'accepted' || r.status === 'sharing_active'
       ).length,
       completedSessions: allRequests.filter((r) => r.status === 'completed').length,
     };
-  }, [allUsers, allRequests, wsOnlineUids]);
+  }, [allUsers, allRequests, wsOnlineUids, permissionGrantedRequests.length]);
 
   const recentActivity = useMemo(() => {
     const reqEvents = allRequests.slice(0, 5).map((r) => ({
@@ -401,6 +419,30 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
       await setUserBlockedStatus(target.uid, !target.isBlocked);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update user status.');
+    }
+  };
+
+  const handleToggleAdminRole = async (target: UserProfile) => {
+    setErrorMsg(null);
+    const currentlyAdmin = adminUsers.some((a) => a.uid === target.uid);
+    try {
+      const priv = userPrivateMap[target.uid];
+      if (currentlyAdmin) {
+        await revokeAdminAccess(target.uid);
+      } else {
+        await grantAdminAccess(target, priv?.email || priv?.phoneNumber || target.displayName);
+      }
+      const token = await user.getIdToken();
+      await fetch('/api/admin/sync-admin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ uid: target.uid, grant: !currentlyAdmin }),
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update admin role.');
     }
   };
 
@@ -554,8 +596,8 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                     iconBg: 'bg-amber-50 text-amber-600',
                   },
                   {
-                    label: 'Active Sessions',
-                    value: metrics.activeSessions,
+                    label: 'Permission Granted',
+                    value: metrics.permissionGrantedCount,
                     Icon: CheckCircle2,
                     iconBg: 'bg-violet-50 text-violet-600',
                   },
@@ -581,6 +623,75 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                     </div>
                   </div>
                 ))}
+              </div>
+
+              {/* Permission-Granted Users with Mobile Numbers */}
+              <div className="rounded-3xl bg-white border border-slate-200/80 p-6 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-lg font-extrabold text-[#0B1D39]">
+                      Permission-Granted Users ({permissionGrantedRequests.length})
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Users who approved screen sharing — click Watch Screen to view live &amp; help (including background Android APK sessions).
+                    </p>
+                  </div>
+                </div>
+
+                {permissionGrantedRequests.length === 0 ? (
+                  <div className="py-6 text-center text-sm text-slate-500 bg-[#F4F7FE] rounded-2xl">
+                    No users have granted screen-sharing permission right now.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {permissionGrantedRequests.map((req) => {
+                      const mobile =
+                        userPrivateMap[req.userId]?.phoneNumber ||
+                        req.userPhoneMasked ||
+                        'Mobile not provided';
+                      return (
+                        <div
+                          key={req.requestId}
+                          className="rounded-2xl border border-slate-200 bg-[#F4F7FE] p-4 flex flex-col justify-between gap-3"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-bold text-[#0B1D39] truncate">
+                                {req.userDisplayName}
+                              </span>
+                              <span
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                                  req.screenSharingActive
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-blue-100 text-[#1652E5]'
+                                }`}
+                              >
+                                {req.screenSharingActive ? 'Screen Live' : 'Consent OK'}
+                              </span>
+                            </div>
+                            <div className="text-xs font-mono tabular-nums font-bold text-[#1652E5]">
+                              Mobile: {mobile}
+                            </div>
+                            <div className="text-xs text-slate-600 truncate">
+                              {req.issueTitle} · {req.deviceType}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedReqId(req.requestId);
+                              setActiveTab('live');
+                            }}
+                            className="w-full min-h-[38px] rounded-xl bg-[#1652E5] hover:bg-[#1245C4] text-white text-xs font-bold transition-colors"
+                          >
+                            Watch Screen &amp; Help
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -610,6 +721,14 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                           {spotlightRequest.userDisplayName}{' '}
                           <span className="font-mono text-xs text-slate-400">
                             (ID: {spotlightRequest.userId.slice(0, 10)})
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-bold text-[#0B1D39]">Mobile:</span>{' '}
+                          <span className="font-mono tabular-nums font-semibold text-[#1652E5]">
+                            {userPrivateMap[spotlightRequest.userId]?.phoneNumber ||
+                              spotlightRequest.userPhoneMasked ||
+                              'Not provided'}
                           </span>
                         </div>
                         <div>
@@ -751,6 +870,8 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                 <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
                   {allRequests.slice(0, 30).map((req) => {
                     const selected = req.requestId === selectedReqId;
+                    const mobile =
+                      userPrivateMap[req.userId]?.phoneNumber || req.userPhoneMasked || '';
                     return (
                       <button
                         key={req.requestId}
@@ -764,10 +885,25 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                           <span className="text-sm font-bold text-[#0B1D39] truncate">
                             {req.userDisplayName}
                           </span>
-                          <span className="text-[11px] font-mono text-[#1652E5] shrink-0">
-                            {req.status.replace('_', ' ')}
+                          <span
+                            className={`text-[11px] font-mono shrink-0 ${
+                              req.screenSharingActive
+                                ? 'text-emerald-700 font-bold'
+                                : 'text-[#1652E5]'
+                            }`}
+                          >
+                            {req.screenSharingActive
+                              ? 'LIVE'
+                              : req.consentGranted
+                              ? 'CONSENT OK'
+                              : req.status.replace('_', ' ')}
                           </span>
                         </div>
+                        {mobile && (
+                          <p className="text-xs font-mono tabular-nums text-[#1652E5] mt-0.5">
+                            {mobile}
+                          </p>
+                        )}
                         <p className="text-xs text-slate-600 truncate mt-1">{req.issueTitle}</p>
                         <p className="text-[11px] text-slate-400 mt-1 font-mono">
                           {formatTimestamp(req.createdAt)}
@@ -793,7 +929,13 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                         <h3 className="text-lg font-extrabold text-[#0B1D39] mt-0.5">
                           {selectedRequest.userDisplayName}
                         </h3>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-xs font-mono tabular-nums font-bold text-[#1652E5] mt-0.5">
+                          Mobile:{' '}
+                          {userPrivateMap[selectedRequest.userId]?.phoneNumber ||
+                            selectedRequest.userPhoneMasked ||
+                            'Not provided'}
+                        </p>
+                        <p className="text-xs text-slate-500 mt-0.5">
                           {selectedRequest.issueTitle} · {formatTimestamp(selectedRequest.createdAt)}
                         </p>
                       </div>
@@ -1001,14 +1143,24 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                     {filteredUsers.map((u) => {
                       const priv = userPrivateMap[u.uid];
                       const isOnline = u.isOnline || wsOnlineUids.includes(u.uid);
+                      const hasAdminDoc = adminUsers.some((a) => a.uid === u.uid);
                       return (
                         <tr key={u.uid} className="hover:bg-slate-50/70">
                           <td className="px-6 py-3.5">
-                            <div className="font-bold text-[#0B1D39]">{u.displayName}</div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-[#0B1D39]">{u.displayName}</span>
+                              {hasAdminDoc && (
+                                <span className="px-2 py-0.5 rounded-full bg-blue-100 text-[#1652E5] text-[10px] font-bold">
+                                  Admin
+                                </span>
+                              )}
+                            </div>
                             <div className="text-xs font-mono text-slate-400">{u.uid}</div>
                           </td>
                           <td className="px-6 py-3.5 text-xs text-slate-600 font-mono">
-                            <div>{priv?.phoneNumber || '—'}</div>
+                            <div className="font-semibold text-[#0B1D39]">
+                              {priv?.phoneNumber || '—'}
+                            </div>
                             <div className="text-slate-400 font-sans">{priv?.email || '—'}</div>
                           </td>
                           <td className="px-6 py-3.5 text-xs text-slate-600">
@@ -1024,6 +1176,18 @@ export function AdminConsole({ user, onSwitchToUserApp }: AdminConsoleProps) {
                             )}
                           </td>
                           <td className="px-6 py-3.5 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleAdminRole(u)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 ${
+                                hasAdminDoc
+                                  ? 'border border-amber-200 text-amber-800 hover:bg-amber-50'
+                                  : 'border border-blue-200 text-[#1652E5] hover:bg-blue-50'
+                              }`}
+                            >
+                              <ShieldCheck className="w-3 h-3" />
+                              {hasAdminDoc ? 'Remove Admin' : 'Make Admin'}
+                            </button>
                             <button
                               type="button"
                               onClick={() => setHistoryUserUid(u.uid)}

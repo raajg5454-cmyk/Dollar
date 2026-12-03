@@ -92,7 +92,7 @@ export function AuthScreen() {
         const code = (err as { code?: string }).code || '';
         if (code === 'auth/operation-not-allowed') {
           setError(
-            'Mobile/Password sign-in requires enabling Email/Password provider in Firebase Console (Authentication -> Sign-in method). You can sign in immediately with Google below.'
+            'Mobile/Password cloud sign-in requires enabling Email/Password in Firebase Console (Authentication -> Sign-in method -> Email/Password -> Enable). You can also sign in right now with Continue with Google below.'
           );
         } else if (code === 'auth/email-already-in-use') {
           setError('An account with this mobile number already exists. Please sign in.');
@@ -118,7 +118,7 @@ export function AuthScreen() {
         const code = (err as { code?: string }).code || '';
         if (code === 'auth/operation-not-allowed') {
           setError(
-            'Mobile/Password sign-in requires enabling Email/Password provider in Firebase Console (Authentication -> Sign-in method). Please use Continue with Google below or enable the provider.'
+            'Mobile/Password cloud sign-in requires enabling Email/Password in Firebase Console (Authentication -> Sign-in method -> Email/Password -> Enable). Use Continue with Google below for instant login.'
           );
         } else if (
           code === 'auth/invalid-credential' ||
@@ -253,9 +253,21 @@ export function AuthScreen() {
           </div>
 
           {error && (
-            <div className="mt-5 p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-800 text-xs sm:text-sm flex items-start gap-2.5 max-w-sm w-full mx-auto">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-              <span>{error}</span>
+            <div className="mt-5 p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-800 text-xs sm:text-sm space-y-2 max-w-sm w-full mx-auto">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{error}</span>
+              </div>
+              {error.includes('Firebase Console') && (
+                <a
+                  href="https://console.firebase.google.com/project/ringed-coda-wv0ns/authentication/providers"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block text-xs font-bold text-[#1652E5] underline"
+                >
+                  Open Firebase Auth Providers &rarr;
+                </a>
+              )}
             </div>
           )}
 

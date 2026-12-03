@@ -83,6 +83,7 @@ export function UserApp({
   // New request form state
   const [issueTitle, setIssueTitle] = useState('');
   const [issueDescription, setIssueDescription] = useState('');
+  const [requestPhone, setRequestPhone] = useState('');
   const [submittingRequest, setSubmittingRequest] = useState(false);
 
   // Active session & WebRTC state
@@ -130,6 +131,7 @@ export function UserApp({
         if (!active || !info) return;
         setPrivateInfo(info);
         setEditPhone(info.phoneNumber || '');
+        setRequestPhone(info.phoneNumber || '');
         setEditEmail(info.email || '');
       })
       .catch(() => {
@@ -276,12 +278,26 @@ export function UserApp({
       setActionError('Your account is currently restricted from creating support requests.');
       return;
     }
+    const cleanPhone = requestPhone.trim() || privateInfo?.phoneNumber || '';
+    if (cleanPhone.replace(/[^\d]/g, '').length < 7) {
+      setActionError('Please enter your mobile number so the support admin can identify and assist you.');
+      return;
+    }
     setSubmittingRequest(true);
     try {
+      if (cleanPhone && cleanPhone !== (privateInfo?.phoneNumber || '')) {
+        await updateUserAccountDetails(
+          user.uid,
+          profile?.displayName || user.displayName || 'Support User',
+          cleanPhone,
+          privateInfo?.email || ''
+        );
+        setEditPhone(cleanPhone);
+      }
       const created = await createSupportRequest({
         userId: user.uid,
         userDisplayName: profile?.displayName || user.displayName || 'Support User',
-        phoneNumber: privateInfo?.phoneNumber || '',
+        phoneNumber: cleanPhone,
         issueTitle: issueTitle.trim() || 'Screen Sharing Support Request',
         issueDescription: issueDescription.trim(),
       });
@@ -711,6 +727,20 @@ export function UserApp({
                   </p>
 
                   <form onSubmit={handleCreateSupportRequest} className="mt-6 space-y-4">
+                    <div>
+                      <label className="block text-sm font-semibold text-[#0B1D39] mb-1.5">
+                        Mobile Number
+                      </label>
+                      <input
+                        type="tel"
+                        value={requestPhone}
+                        onChange={(e) => setRequestPhone(e.target.value)}
+                        placeholder="+91 98765 43210"
+                        maxLength={24}
+                        required
+                        className="w-full min-h-[48px] px-4 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm font-mono tabular-nums text-[#0B1D39] placeholder:font-sans placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
+                      />
+                    </div>
                     <div>
                       <label className="block text-sm font-semibold text-[#0B1D39] mb-1.5">
                         Issue Summary

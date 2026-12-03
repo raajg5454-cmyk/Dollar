@@ -1,6 +1,7 @@
 import { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -20,6 +21,7 @@ import {
   OperationType,
 } from '../firebase';
 import {
+  AdminUser,
   clampString,
   detectDevicePlatform,
   generateSafeId,
@@ -44,6 +46,50 @@ export async function checkIsAdmin(user: User | null): Promise<boolean> {
     return snap.exists();
   } catch {
     return false;
+  }
+}
+
+export function subscribeToAdminsList(
+  onUpdate: (admins: AdminUser[]) => void
+): Unsubscribe {
+  const path = 'admins';
+  const q = query(collection(db, 'admins'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(snap.docs.map((d) => d.data() as AdminUser));
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export async function grantAdminAccess(
+  target: UserProfile,
+  contactIdentifier: string
+): Promise<void> {
+  const path = `admins/${target.uid}`;
+  const safeEmail =
+    clampString(contactIdentifier || `${target.uid}@admin.remotehelp.app`, 160) ||
+    `${target.uid}@admin.remotehelp.app`;
+  const safeName = clampString(target.displayName, 80) || 'Support Admin';
+  try {
+    await setDoc(doc(db, 'admins', target.uid), {
+      uid: target.uid,
+      email: safeEmail.length >= 3 ? safeEmail : `${target.uid}@admin.remotehelp.app`,
+      displayName: safeName,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function revokeAdminAccess(targetUid: string): Promise<void> {
+  const path = `admins/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', targetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

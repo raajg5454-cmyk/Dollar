@@ -49,6 +49,7 @@ if (isValidProject) {
 }
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'raajg5454@gmail.com';
+const promotedAdminUids = new Set<string>();
 
 interface AuthenticatedUser {
   uid: string;
@@ -69,7 +70,8 @@ async function verifyFirebaseBearerToken(token: string): Promise<AuthenticatedUs
     const email = typeof decoded.email === 'string' ? decoded.email : '';
     const emailVerified = decoded.email_verified === true;
     const isAdmin =
-      email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL && emailVerified;
+      (email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL && emailVerified) ||
+      promotedAdminUids.has(decoded.uid);
     return {
       uid: decoded.uid,
       email,
@@ -246,6 +248,22 @@ async function startServer() {
         peerCount: r.clients.size,
       })),
     });
+  });
+
+  // Sync promoted admin UIDs for WebSocket signaling access
+  app.post('/api/admin/sync-admin', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const uid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : '';
+    const grant = req.body?.grant !== false;
+    if (!uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+      res.status(400).json({ error: 'Invalid uid' });
+      return;
+    }
+    if (grant) {
+      promotedAdminUids.add(uid);
+    } else {
+      promotedAdminUids.delete(uid);
+    }
+    res.json({ ok: true, uid, grant });
   });
 
   // Download native Android Kotlin project ZIP (for Android Studio APK build)
