@@ -195,6 +195,7 @@ function removeClientFromRoom(client: SignalingClient) {
 
 async function startServer() {
   const app = express();
+  const server = http.createServer(app);
   app.use(express.json({ limit: '64kb' }));
 
   // Health endpoint
@@ -299,7 +300,11 @@ async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -311,8 +316,15 @@ async function startServer() {
     });
   }
 
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket, head) => {
+    const pathname = (request.url || '').split('?')[0];
+    if (pathname === '/ws') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    }
+  });
 
   wss.on('connection', (ws: WebSocket) => {
     const client: SignalingClient = {

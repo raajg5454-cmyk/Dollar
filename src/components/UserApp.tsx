@@ -54,6 +54,7 @@ import {
 import { AgentAvatar, BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import { triggerZipDownload } from '../utils/downloadZip';
+import { AndroidApkTopBanner } from './AndroidApkTopBanner';
 
 type UserTab = 'home' | 'support' | 'history' | 'account';
 
@@ -482,6 +483,8 @@ export function UserApp({
           </div>
         </div>
       )}
+
+      <AndroidApkTopBanner />
 
       {/* Royal-Blue Top Header Bar (Matches Mockup) */}
       <header className="sticky top-0 z-30 bg-gradient-to-r from-[#0B338C] via-[#1044B8] to-[#1652E5] text-white shadow-sm">

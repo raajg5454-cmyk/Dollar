@@ -85,6 +85,16 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
               </button>
             </div>
 
+            <a
+              href="https://github.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 via-green-500 to-teal-500 hover:from-emerald-400 hover:via-green-400 hover:to-teal-400 text-white text-sm font-extrabold shadow-md shadow-emerald-500/30 ring-1 ring-emerald-300/60 flex items-center justify-center gap-2.5 transition-all"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>Download Official Android APK (6 MB)</span>
+            </a>
+
             {isIOS ? (
               <div className="space-y-2.5 text-sm text-slate-600 bg-[#F4F7FE] p-4 rounded-2xl border border-slate-200/80">
                 <p className="font-bold text-[#0B1D39]">Install on iPhone / iPad (Safari):</p>

@@ -21,6 +21,7 @@ import { ensureUserProfile } from '../services/firestoreService';
 import { normalizePhoneToAuthEmail } from '../types';
 import { SupportMascotIllustration } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AndroidApkTopBanner } from './AndroidApkTopBanner';
 
 type AuthMode = 'login' | 'register' | 'forgot';
 
@@ -160,7 +161,9 @@ export function AuthScreen() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F4F7FE] relative flex items-center justify-center p-4 sm:p-8 overflow-hidden">
+    <div className="min-h-screen bg-[#F4F7FE] relative flex flex-col overflow-hidden">
+      <AndroidApkTopBanner />
+
       {/* Soft Royal-Blue Bottom Wave Backdrop */}
       <svg
         className="fixed bottom-0 left-0 right-0 w-full h-36 pointer-events-none"
@@ -178,7 +181,8 @@ export function AuthScreen() {
         />
       </svg>
 
-      <div className="relative z-10 w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+      <div className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-8">
+        <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Desktop Brand & Trust Panel */}
         <div className="hidden lg:flex lg:col-span-5 rounded-3xl bg-gradient-to-br from-[#0B2A7A] via-[#103BA6] to-[#1652E5] text-white p-10 flex-col justify-between shadow-lg">
           <div>
@@ -418,6 +422,7 @@ export function AuthScreen() {
           <div className="mt-5 max-w-sm w-full mx-auto">
             <PWAInstallButton variant="card" />
           </div>
+        </div>
         </div>
       </div>
     </div>
