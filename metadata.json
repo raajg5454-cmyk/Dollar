@@ -1,0 +1,6 @@
+{
+  "name": "Remote Help Support",
+  "description": "Production-oriented Remote Technical Support platform with live screen sharing, WebRTC audio/video, real-time support chat, Admin Console, and Android MediaProjection integration.",
+  "requestFramePermissions": ["microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

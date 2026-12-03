@@ -1,0 +1,313 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email == 'raajg5454@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isUserNotBlocked(uid) {
+      return !exists(/databases/$(database)/documents/users/$(uid)) ||
+        get(/databases/$(database)/documents/users/$(uid)).data.isBlocked == false;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAdminUser(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt']) &&
+        data.uid == adminUid &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'devicePlatform', 'isOnline', 'isBlocked',
+          'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'devicePlatform', 'isOnline', 'isBlocked',
+          'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.devicePlatform in ['android_apk', 'android_web', 'desktop_web', 'ios_web'] &&
+        data.isOnline is bool &&
+        data.isBlocked is bool &&
+        data.lastSeenAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'phoneNumber', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'phoneNumber', 'email', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.phoneNumber is string && data.phoneNumber.size() <= 24 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportRequest(data, reqId) {
+      return data.keys().hasAll([
+          'requestId', 'userId', 'userDisplayName', 'userPhoneMasked',
+          'issueTitle', 'issueDescription', 'deviceType', 'status',
+          'adminId', 'adminName', 'consentGranted', 'screenSharingActive',
+          'voiceActive', 'rejectionReason', 'durationSeconds',
+          'startedAtMs', 'endedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'requestId', 'userId', 'userDisplayName', 'userPhoneMasked',
+          'issueTitle', 'issueDescription', 'deviceType', 'status',
+          'adminId', 'adminName', 'consentGranted', 'screenSharingActive',
+          'voiceActive', 'rejectionReason', 'durationSeconds',
+          'startedAtMs', 'endedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.requestId == reqId &&
+        isValidId(data.requestId) &&
+        isValidId(data.userId) &&
+        data.userDisplayName is string && data.userDisplayName.size() >= 1 && data.userDisplayName.size() <= 80 &&
+        data.userPhoneMasked is string && data.userPhoneMasked.size() <= 24 &&
+        data.issueTitle is string && data.issueTitle.size() >= 1 && data.issueTitle.size() <= 120 &&
+        data.issueDescription is string && data.issueDescription.size() <= 1000 &&
+        data.deviceType in ['android_apk', 'android_web', 'desktop_web', 'ios_web'] &&
+        data.status in ['pending', 'accepted', 'rejected', 'sharing_active', 'completed', 'cancelled'] &&
+        data.adminId is string && data.adminId.size() <= 128 &&
+        data.adminName is string && data.adminName.size() <= 80 &&
+        data.consentGranted is bool &&
+        data.screenSharingActive is bool &&
+        data.voiceActive is bool &&
+        data.rejectionReason is string && data.rejectionReason.size() <= 300 &&
+        data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+        data.startedAtMs is int && data.startedAtMs >= 0 &&
+        data.endedAtMs is int && data.endedAtMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data, reqId, msgId) {
+      return data.keys().hasAll([
+          'messageId', 'requestId', 'senderId', 'senderName',
+          'senderRole', 'text', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'messageId', 'requestId', 'senderId', 'senderName',
+          'senderRole', 'text', 'createdAt'
+        ]) &&
+        data.messageId == msgId &&
+        isValidId(data.messageId) &&
+        data.requestId == reqId &&
+        isValidId(data.requestId) &&
+        isValidId(data.senderId) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.senderRole in ['user', 'admin'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection: /admins/{adminUid} ---
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(adminUid) &&
+        isValidAdminUser(incoming(), adminUid) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    // --- Collection: /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().isBlocked == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastSeenAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Tier 1: Admin can block/unblock user account
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['isBlocked', 'updatedAt'])) ||
+          // Tier 2: Owner can update displayName, devicePlatform, presence (never isBlocked)
+          (isOwner(userId) &&
+            incoming().isBlocked == existing().isBlocked &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'devicePlatform', 'isOnline', 'lastSeenAt', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      // --- PII Isolation Subcollection: /users/{userId}/private/{docId} ---
+      match /private/{docId} {
+        allow get: if docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if docId == 'info' &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if docId == 'info' &&
+          isValidId(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['phoneNumber', 'email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // --- Collection: /supportRequests/{requestId} ---
+    match /supportRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidSupportRequest(incoming(), requestId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().adminId == '' &&
+        incoming().adminName == '' &&
+        incoming().consentGranted == false &&
+        incoming().screenSharingActive == false &&
+        incoming().voiceActive == false &&
+        incoming().rejectionReason == '' &&
+        incoming().durationSeconds == 0 &&
+        incoming().startedAtMs == 0 &&
+        incoming().endedAtMs == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isUserNotBlocked(request.auth.uid);
+
+      allow update: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidSupportRequest(incoming(), requestId) &&
+        incoming().requestId == existing().requestId &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Tier 1: Admin override & lifecycle actions
+          (isAdmin() && (
+            // Admin accepts pending request
+            (existing().status == 'pending' &&
+              incoming().status == 'accepted' &&
+              incoming().adminId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminId', 'adminName', 'updatedAt'])) ||
+            // Admin rejects pending request
+            (existing().status == 'pending' &&
+              incoming().status == 'rejected' &&
+              incoming().adminId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminId', 'adminName', 'rejectionReason', 'endedAtMs', 'updatedAt'])) ||
+            // Admin toggles voice or ends active/accepted session
+            (existing().status in ['accepted', 'sharing_active'] &&
+              incoming().status in ['accepted', 'sharing_active', 'completed'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'screenSharingActive', 'voiceActive', 'durationSeconds', 'endedAtMs', 'updatedAt'])) ||
+            // Admin correction on terminal states
+            (existing().status in ['completed', 'cancelled', 'rejected'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'updatedAt']))
+          )) ||
+          // Tier 2: Owner actions (non-terminal only, no state shortcutting)
+          (existing().userId == request.auth.uid &&
+            !(existing().status in ['completed', 'cancelled', 'rejected']) && (
+              // User grants explicit screen-capture consent & starts sharing (only after admin accepted)
+              (existing().status in ['accepted', 'sharing_active'] &&
+                incoming().status in ['accepted', 'sharing_active'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'consentGranted', 'screenSharingActive', 'voiceActive', 'startedAtMs', 'updatedAt'])) ||
+              // User stops sharing or completes an accepted/active session
+              (existing().status in ['accepted', 'sharing_active'] &&
+                incoming().status in ['accepted', 'completed'] &&
+                incoming().screenSharingActive == false &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'screenSharingActive', 'voiceActive', 'durationSeconds', 'endedAtMs', 'updatedAt'])) ||
+              // User cancels a pending request
+              (existing().status == 'pending' &&
+                incoming().status == 'cancelled' &&
+                incoming().screenSharingActive == false &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'screenSharingActive', 'voiceActive', 'durationSeconds', 'endedAtMs', 'updatedAt']))
+            ))
+        );
+
+      allow delete: if false;
+
+      // --- Master Gate Subcollection: /supportRequests/{requestId}/messages/{messageId} ---
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(requestId) && isValidId(messageId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/supportRequests/$(requestId)).data.userId == request.auth.uid
+        );
+        allow list: if isSignedIn() && isValidId(requestId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/supportRequests/$(requestId)).data.userId == request.auth.uid
+        );
+        allow create: if isSignedIn() &&
+          isValidId(requestId) &&
+          isValidId(messageId) &&
+          isValidSupportMessage(incoming(), requestId, messageId) &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/supportRequests/$(requestId)) &&
+          !(get(/databases/$(database)/documents/supportRequests/$(requestId)).data.status in ['completed', 'cancelled', 'rejected']) && (
+            (incoming().senderRole == 'admin' && isAdmin()) ||
+            (incoming().senderRole == 'user' &&
+              get(/databases/$(database)/documents/supportRequests/$(requestId)).data.userId == request.auth.uid)
+          );
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // --- Connection Check Document ---
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+  }
+}
