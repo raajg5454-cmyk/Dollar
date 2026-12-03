@@ -1,3 +1,5 @@
+import { getWsUrl } from '../utils/apiBase';
+
 export type SignalingEventHandler = (event: Record<string, unknown>) => void;
 
 export type WsConnectionStatus = 'disconnected' | 'connecting' | 'authenticated' | 'error';
@@ -66,8 +68,7 @@ export class SignalingService {
     }
 
     this.setStatus('connecting');
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    const wsUrl = getWsUrl();
 
     const socket = new WebSocket(wsUrl);
     this.ws = socket;

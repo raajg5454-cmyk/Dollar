@@ -126,8 +126,15 @@ export function normalizePhoneToAuthEmail(phone: string): string {
 }
 
 export function detectDevicePlatform(): DevicePlatform {
-  if (typeof window !== 'undefined' && window.AndroidScreenShare) {
-    return 'android_apk';
+  if (typeof window !== 'undefined') {
+    if (window.AndroidScreenShare) {
+      return 'android_apk';
+    }
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } })
+      .Capacitor;
+    if (cap?.isNativePlatform?.()) {
+      return 'android_apk';
+    }
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
   if (/android/.test(ua)) return 'android_web';

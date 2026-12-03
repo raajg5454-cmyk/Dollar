@@ -58,7 +58,7 @@ function MainRouter() {
           try {
             await syncFirebaseUserToBackend(firebaseUser);
           } catch (err) {
-            console.error('Google account server sync error:', err);
+            console.warn('Google account server sync unavailable:', err);
           }
         }
         if (!firstAuthEventHandled) {

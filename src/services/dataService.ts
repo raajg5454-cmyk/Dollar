@@ -9,6 +9,7 @@ import {
   UserPrivateInfo,
   UserProfile,
 } from '../types';
+import { apiUrl, isLocalAppShell } from '../utils/apiBase';
 import { signalingService } from './signalingService';
 
 // Keep Bearer session token strictly in memory (never localStorage or sessionStorage)
@@ -58,6 +59,15 @@ export async function getActiveAuthToken(): Promise<string | null> {
   return null;
 }
 
+export class PreviewSessionError extends Error {
+  readonly isIframeRedirect: boolean;
+  constructor(message: string, isIframeRedirect = false) {
+    super(message);
+    this.name = 'PreviewSessionError';
+    this.isIframeRedirect = isIframeRedirect;
+  }
+}
+
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   const token = await getActiveAuthToken();
   const headers = new Headers(init.headers || {});
@@ -68,14 +78,71 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
+  const resolvedUrl = url.startsWith('http') ? url : apiUrl(url);
+  let res: Response | null = null;
+  let lastNetworkErr: unknown = null;
+  const retryDelays = [700, 1500, 2500];
 
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      res = await fetch(resolvedUrl, {
+        ...init,
+        headers,
+        credentials: 'include',
+        redirect: 'manual',
+      });
+      if (res.type === 'opaqueredirect' || res.status === 0) {
+        throw new PreviewSessionError(
+          'Mobile Preview iframe me browser cookies/session block ho rahe hain. Neeche "Open App in New Tab" button par tap karke app ko seedhe browser tab me kholein.',
+          true
+        );
+      }
+      break;
+    } catch (err) {
+      if (err instanceof PreviewSessionError) {
+        throw err;
+      }
+      lastNetworkErr = err;
+      if (attempt < retryDelays.length) {
+        await new Promise((r) => window.setTimeout(r, retryDelays[attempt]));
+      }
+    }
+  }
+
+  if (!res) {
+    console.warn('API fetch network failure:', resolvedUrl, lastNetworkErr);
+    throw new PreviewSessionError(
+      isLocalAppShell()
+        ? 'Server se connect nahi ho paya. Internet check karein ya AI Studio me app ko Deploy/Share karke dubara try karein.'
+        : 'Server se connection abhi nahi ho paya. Kripya "Open App in New Tab" button par tap karke app ko seedhe browser me kholein.',
+      false
+    );
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  const rawText = await res.text();
+  let data: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      if (res.ok && contentType.includes('text/html')) {
+        throw new PreviewSessionError(
+          'Browser preview session verify kar raha hai. Kripya "Open App in New Tab" par tap karke app ko direct browser tab me kholein.',
+          true
+        );
+      }
+    }
+  }
+
   if (!res.ok) {
+    if (res.status === 404) {
+      throw new Error(
+        isLocalAppShell()
+          ? 'Server abhi live nahi mila (404). AI Studio me upar "Share / Deploy" button dabakar app ko publish karein, phir Push changes to GitHub se naya APK banayein.'
+          : 'Backend API abhi live nahi mila (404). AI Studio me app ko Deploy/Publish karein ya Dev preview URL par chalayein.'
+      );
+    }
     const errMsg = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
     throw new Error(errMsg);
   }
@@ -87,7 +154,7 @@ export async function fetchBootstrapStatus(): Promise<{ hasAdmin: boolean }> {
 }
 
 export async function registerWithMobile(params: {
-  displayName: string;
+  displayName?: string;
   phoneNumber: string;
   email?: string;
   password: string;
@@ -108,7 +175,7 @@ export async function registerWithMobile(params: {
 }
 
 export async function setupFirstAdminWithMobile(params: {
-  displayName: string;
+  displayName?: string;
   phoneNumber: string;
   email?: string;
   password: string;
@@ -150,17 +217,48 @@ export async function syncFirebaseUserToBackend(
   firebaseUser: User
 ): Promise<AuthSessionPayload> {
   const idToken = await firebaseUser.getIdToken();
-  const res = await fetch('/api/auth/firebase-sync', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    credentials: 'include',
-    body: JSON.stringify({
-      devicePlatform: detectDevicePlatform(),
-    }),
+  const payloadBody = JSON.stringify({
+    devicePlatform: detectDevicePlatform(),
   });
+
+  let res: Response | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      res = await fetch(apiUrl('/api/auth/firebase-sync'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        credentials: 'include',
+        redirect: 'manual',
+        body: payloadBody,
+      });
+      if (res.type === 'opaqueredirect' || res.status === 0) {
+        throw new PreviewSessionError(
+          'Preview iframe session redirect hua. Kripya "Open App in New Tab" par tap karke direct tab me login karein.',
+          true
+        );
+      }
+      break;
+    } catch (err) {
+      if (err instanceof PreviewSessionError) {
+        throw err;
+      }
+      lastErr = err;
+      if (attempt < 2) {
+        await new Promise((r) => window.setTimeout(r, 900));
+      }
+    }
+  }
+
+  if (!res) {
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error('Unable to reach server to sync Google session.');
+  }
+
   const data = (await res.json().catch(() => ({}))) as AuthSessionPayload & { error?: string };
   if (!res.ok) {
     throw new Error(data.error || 'Failed to verify Google account with server.');
@@ -177,21 +275,27 @@ export async function syncFirebaseUserToBackend(
 }
 
 export async function restoreServerSession(): Promise<AuthSessionPayload | null> {
-  try {
-    const res = await fetch('/api/auth/me', {
-      method: 'GET',
-      credentials: 'include',
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as AuthSessionPayload;
-    if (data.token) {
-      memoryBearerToken = data.token;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(apiUrl('/api/auth/me'), {
+        method: 'GET',
+        credentials: 'include',
+        redirect: 'manual',
+      });
+      if (res.type === 'opaqueredirect' || res.status === 0 || !res.ok) return null;
+      const data = (await res.json()) as AuthSessionPayload;
+      if (data.token) {
+        memoryBearerToken = data.token;
+      }
+      notifySessionListeners(data);
+      return data;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => window.setTimeout(r, 700));
+      }
     }
-    notifySessionListeners(data);
-    return data;
-  } catch {
-    return null;
   }
+  return null;
 }
 
 export async function logoutUnified(): Promise<void> {

@@ -408,6 +408,32 @@ async function startServer() {
   const server = http.createServer(app);
   app.use(express.json({ limit: '128kb' }));
 
+  const allowedOrigins = new Set([
+    'https://localhost',
+    'http://localhost',
+    'http://localhost:3000',
+    'capacitor://localhost',
+    'https://dolaar.ai.studio',
+    'https://ais-pre-htjak7wdnr6rd75gvjacjg-885021119898.asia-east1.run.app',
+    'https://ais-dev-htjak7wdnr6rd75gvjacjg-885021119898.asia-east1.run.app',
+  ]);
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && (allowedOrigins.has(origin) || origin.endsWith('.asia-east1.run.app'))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -427,19 +453,15 @@ async function startServer() {
 
   // Mobile + Password + Confirm Password Registration
   app.post('/api/auth/register', async (req, res) => {
-    const displayName = clampStr(req.body?.displayName, 80);
     const phoneNumber = clampStr(req.body?.phoneNumber, 24);
     const phoneNormalized = normalizePhone(phoneNumber);
+    const displayName = clampStr(req.body?.displayName, 80) || phoneNumber || 'Support User';
     const email = clampStr(req.body?.email, 160);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const confirmPassword =
       typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
     const devicePlatform = sanitizePlatform(req.body?.devicePlatform);
 
-    if (!displayName) {
-      res.status(400).json({ error: 'Please enter your full name.' });
-      return;
-    }
     if (phoneNormalized.length < 7 || phoneNormalized.length > 15) {
       res.status(400).json({ error: 'Please enter a valid mobile number (7 to 15 digits).' });
       return;

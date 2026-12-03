@@ -1,3 +1,4 @@
+import { apiUrl, getWsUrl } from '../utils/apiBase';
 import { getActiveAuthToken } from './dataService';
 import { signalingService } from './signalingService';
 
@@ -17,7 +18,7 @@ export async function fetchIceServers(): Promise<RTCIceServer[]> {
   try {
     const token = await getActiveAuthToken();
     if (!token) return DEFAULT_ICE_SERVERS;
-    const res = await fetch('/api/ice-config', {
+    const res = await fetch(apiUrl('/api/ice-config'), {
       headers: { Authorization: `Bearer ${token}` },
       credentials: 'include',
     });
@@ -192,8 +193,7 @@ export class WebRtcSessionManager {
     // 1. Check Native Android Kotlin Bridge (MediaProjection + Foreground Service)
     if (typeof window !== 'undefined' && window.AndroidScreenShare) {
       const token = (await getActiveAuthToken()) || '';
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
+      const wsUrl = getWsUrl();
 
       return new Promise((resolve, reject) => {
         window.onAndroidScreenShareResult = (result) => {

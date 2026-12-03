@@ -1,5 +1,8 @@
+import { apiUrl } from './apiBase';
+
 export async function triggerZipDownload(url: string, filename: string): Promise<void> {
-  const response = await fetch(url, {
+  const resolved = url.startsWith('http') ? url : apiUrl(url);
+  const response = await fetch(resolved, {
     method: 'GET',
     credentials: 'include',
     cache: 'no-store',

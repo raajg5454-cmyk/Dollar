@@ -2,18 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import {
   Lock,
-  Mail,
   Phone,
-  User as UserIcon,
   ShieldCheck,
   AlertCircle,
   Eye,
   EyeOff,
+  ExternalLink,
 } from 'lucide-react';
 import { auth } from '../firebase';
 import {
   fetchBootstrapStatus,
   loginWithMobile,
+  PreviewSessionError,
   registerWithMobile,
   setupFirstAdminWithMobile,
   syncFirebaseUserToBackend,
@@ -28,9 +28,7 @@ type AuthMode = 'login' | 'register' | 'setup_admin' | 'forgot';
 export function AuthScreen() {
   const [mode, setMode] = useState<AuthMode>('login');
   const [hasAdmin, setHasAdmin] = useState<boolean>(true);
-  const [displayName, setDisplayName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
-  const [recoveryEmail, setRecoveryEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -38,8 +36,18 @@ export function AuthScreen() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [showOpenTabCta, setShowOpenTabCta] = useState(false);
+
   const isNativeWebView =
     typeof window !== 'undefined' && Boolean(window.AndroidScreenShare);
+
+  const isInsideIframe = (() => {
+    try {
+      return typeof window !== 'undefined' && window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
 
   useEffect(() => {
     let active = true;
@@ -47,13 +55,15 @@ export function AuthScreen() {
       .then((res) => {
         if (active) setHasAdmin(Boolean(res.hasAdmin));
       })
-      .catch(() => {
-        // default safe
+      .catch((err) => {
+        if (active && isInsideIframe && err instanceof PreviewSessionError) {
+          setShowOpenTabCta(true);
+        }
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [isInsideIframe]);
 
   const handleGoogleSignIn = async () => {
     setError(null);
@@ -105,10 +115,6 @@ export function AuthScreen() {
     }
 
     if (mode === 'register' || mode === 'setup_admin') {
-      if (!displayName.trim()) {
-        setError('Please enter your full name.');
-        return;
-      }
       if (password.length < 6) {
         setError('Password must be at least 6 characters.');
         return;
@@ -122,23 +128,22 @@ export function AuthScreen() {
       try {
         if (mode === 'setup_admin') {
           await setupFirstAdminWithMobile({
-            displayName: displayName.trim(),
             phoneNumber: phoneNumber.trim(),
-            email: recoveryEmail.trim(),
             password,
             confirmPassword,
           });
           window.location.hash = '#/admin';
         } else {
           await registerWithMobile({
-            displayName: displayName.trim(),
             phoneNumber: phoneNumber.trim(),
-            email: recoveryEmail.trim(),
             password,
             confirmPassword,
           });
         }
       } catch (err) {
+        if (err instanceof PreviewSessionError && isInsideIframe) {
+          setShowOpenTabCta(true);
+        }
         setError(err instanceof Error ? err.message : 'Registration failed.');
       } finally {
         setLoading(false);
@@ -161,6 +166,9 @@ export function AuthScreen() {
           window.location.hash = '#/admin';
         }
       } catch (err) {
+        if (err instanceof PreviewSessionError && isInsideIframe) {
+          setShowOpenTabCta(true);
+        }
         setError(err instanceof Error ? err.message : 'Invalid mobile number or password.');
       } finally {
         setLoading(false);
@@ -268,9 +276,39 @@ export function AuthScreen() {
             )}
 
             {error && (
-              <div className="mt-5 p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-800 text-xs sm:text-sm max-w-sm w-full mx-auto flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-                <span>{error}</span>
+              <div className="mt-5 p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-800 text-xs sm:text-sm max-w-sm w-full mx-auto space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                  <span>{error}</span>
+                </div>
+                {showOpenTabCta && (
+                  <a
+                    href={typeof window !== 'undefined' ? window.location.href : '/'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full min-h-[40px] px-3 rounded-lg bg-[#1652E5] hover:bg-[#1245C4] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open App in New Tab</span>
+                  </a>
+                )}
+              </div>
+            )}
+
+            {!error && showOpenTabCta && isInsideIframe && (
+              <div className="mt-5 p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs max-w-sm w-full mx-auto space-y-2">
+                <p>
+                  Mobile Preview iframe me browser cookies block ho rahe hain. Register/Login karne ke liye app ko direct tab me kholein:
+                </p>
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '/'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#1652E5] hover:bg-[#1245C4] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open App in New Tab</span>
+                </a>
               </div>
             )}
 
@@ -281,21 +319,6 @@ export function AuthScreen() {
             )}
 
             <form onSubmit={handleMobileSubmit} className="mt-5 space-y-3.5 max-w-sm w-full mx-auto">
-              {(mode === 'register' || mode === 'setup_admin') && (
-                <div className="relative">
-                  <UserIcon className="w-4 h-4 text-[#1652E5] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder={mode === 'setup_admin' ? 'Admin Full Name' : 'Full Name'}
-                    maxLength={80}
-                    required
-                    className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm text-[#0B1D39] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
-                  />
-                </div>
-              )}
-
               <div className="relative">
                 <Phone className="w-4 h-4 text-[#0B1D39] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -308,20 +331,6 @@ export function AuthScreen() {
                   className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm text-[#0B1D39] font-mono tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
                 />
               </div>
-
-              {(mode === 'register' || mode === 'setup_admin') && (
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-[#0B1D39] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="email"
-                    value={recoveryEmail}
-                    onChange={(e) => setRecoveryEmail(e.target.value)}
-                    placeholder="Email (Optional)"
-                    maxLength={160}
-                    className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm text-[#0B1D39] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
-                  />
-                </div>
-              )}
 
               {mode !== 'forgot' && (
                 <div className="relative">
