@@ -7,8 +7,9 @@ export async function triggerZipDownload(url: string, filename: string): Promise
     credentials: 'include',
     cache: 'no-store',
   });
-  if (!response.ok) {
-    throw new Error(`Download failed (${response.status})`);
+  const contentType = response.headers.get('content-type') || '';
+  if (!response.ok || contentType.includes('text/html')) {
+    throw new Error('Project ZIP download requires the backend server.');
   }
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);

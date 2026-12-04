@@ -2,6 +2,7 @@ import {
   AdminUser,
   AppSessionUser,
   detectDevicePlatform,
+  maskPhoneNumber,
   normalizePhoneDigits,
   SupportMessage,
   SupportRequest,
@@ -13,6 +14,9 @@ import { signalingService } from './signalingService';
 
 const LOCAL_USERS_STORAGE_KEY = 'rhs_local_users_v1';
 const LOCAL_SESSION_STORAGE_KEY = 'rhs_local_session_v1';
+const LOCAL_REQUESTS_STORAGE_KEY = 'rhs_local_requests_v1';
+const LOCAL_MESSAGES_STORAGE_KEY = 'rhs_local_messages_v1';
+const ADMIN_PHONE_NORMALIZED = '8601148025';
 
 interface LocalUserRecord {
   uid: string;
@@ -21,6 +25,9 @@ interface LocalUserRecord {
   password: string;
   displayName: string;
   isAdmin: boolean;
+  isBlocked?: boolean;
+  isOnline?: boolean;
+  devicePlatform?: UserProfile['devicePlatform'];
   token?: string;
   createdAt: number;
   updatedAt: number;
@@ -28,6 +35,8 @@ interface LocalUserRecord {
 
 // Keep Bearer session token in memory when synced with signaling backend
 let memoryBearerToken: string | null = null;
+// Cached backend capability check so Vercel/static deploys avoid repeated 404 console spam
+let backendSupportState: 'unknown' | 'available' | 'unavailable' = 'unknown';
 
 export interface AuthSessionPayload {
   token?: string;
@@ -38,7 +47,42 @@ export interface AuthSessionPayload {
 
 type SessionListener = (payload: AuthSessionPayload | null) => void;
 const sessionListeners = new Set<SessionListener>();
+const dataChangeListeners = new Set<() => void>();
 let currentSession: AuthSessionPayload | null = null;
+
+const localChannel =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('rhs_local_data_v1') : null;
+
+if (localChannel) {
+  localChannel.onmessage = () => {
+    notifyDataChangeListeners();
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (evt) => {
+    if (
+      evt.key === LOCAL_USERS_STORAGE_KEY ||
+      evt.key === LOCAL_REQUESTS_STORAGE_KEY ||
+      evt.key === LOCAL_MESSAGES_STORAGE_KEY
+    ) {
+      notifyDataChangeListeners();
+    }
+  });
+}
+
+function notifyDataChangeListeners(broadcast = false) {
+  for (const cb of dataChangeListeners) {
+    cb();
+  }
+  if (broadcast && localChannel) {
+    try {
+      localChannel.postMessage({ ts: Date.now() });
+    } catch {
+      // ignore broadcast errors
+    }
+  }
+}
 
 function notifySessionListeners(next: AuthSessionPayload | null) {
   currentSession = next;
@@ -69,25 +113,52 @@ export async function getActiveAuthToken(): Promise<string | null> {
   return null;
 }
 
-function readLocalUsers(): Record<string, LocalUserRecord> {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
+function readStorageJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined' || !window.localStorage) return fallback;
   try {
-    const raw = window.localStorage.getItem(LOCAL_USERS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, LocalUserRecord>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as T;
+    return parsed ?? fallback;
   } catch {
-    return {};
+    return fallback;
   }
 }
 
-function writeLocalUsers(users: Record<string, LocalUserRecord>) {
+function writeStorageJson<T>(key: string, value: T) {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(LOCAL_USERS_STORAGE_KEY, JSON.stringify(users));
+    window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // ignore storage quota failures
+    // ignore storage quota errors
   }
+}
+
+function readLocalUsers(): Record<string, LocalUserRecord> {
+  const parsed = readStorageJson<Record<string, LocalUserRecord>>(LOCAL_USERS_STORAGE_KEY, {});
+  return parsed && typeof parsed === 'object' ? parsed : {};
+}
+
+function writeLocalUsers(users: Record<string, LocalUserRecord>) {
+  writeStorageJson(LOCAL_USERS_STORAGE_KEY, users);
+}
+
+function readLocalRequests(): Record<string, SupportRequest> {
+  const parsed = readStorageJson<Record<string, SupportRequest>>(LOCAL_REQUESTS_STORAGE_KEY, {});
+  return parsed && typeof parsed === 'object' ? parsed : {};
+}
+
+function writeLocalRequests(requests: Record<string, SupportRequest>) {
+  writeStorageJson(LOCAL_REQUESTS_STORAGE_KEY, requests);
+}
+
+function readLocalMessages(): Record<string, SupportMessage[]> {
+  const parsed = readStorageJson<Record<string, SupportMessage[]>>(LOCAL_MESSAGES_STORAGE_KEY, {});
+  return parsed && typeof parsed === 'object' ? parsed : {};
+}
+
+function writeLocalMessages(messages: Record<string, SupportMessage[]>) {
+  writeStorageJson(LOCAL_MESSAGES_STORAGE_KEY, messages);
 }
 
 function writeLocalSession(payload: AuthSessionPayload | null) {
@@ -104,22 +175,15 @@ function writeLocalSession(payload: AuthSessionPayload | null) {
 }
 
 function readLocalSession(): AuthSessionPayload | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
-  try {
-    const raw = window.localStorage.getItem(LOCAL_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AuthSessionPayload;
-    if (parsed && parsed.sessionUser && parsed.sessionUser.uid) {
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
+  const parsed = readStorageJson<AuthSessionPayload | null>(LOCAL_SESSION_STORAGE_KEY, null);
+  if (parsed && parsed.sessionUser && parsed.sessionUser.uid) {
+    return parsed;
   }
+  return null;
 }
 
 function buildPayloadFromLocalRecord(record: LocalUserRecord): AuthSessionPayload {
-  const platform = detectDevicePlatform();
+  const platform = record.devicePlatform || detectDevicePlatform();
   const displayName = record.displayName || record.phoneNumber;
   return {
     token: record.token || `local_${record.uid}`,
@@ -135,8 +199,8 @@ function buildPayloadFromLocalRecord(record: LocalUserRecord): AuthSessionPayloa
       uid: record.uid,
       displayName,
       devicePlatform: platform,
-      isOnline: true,
-      isBlocked: false,
+      isOnline: record.isOnline ?? true,
+      isBlocked: Boolean(record.isBlocked),
       lastSeenAt: record.updatedAt,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
@@ -151,10 +215,33 @@ function buildPayloadFromLocalRecord(record: LocalUserRecord): AuthSessionPayloa
   };
 }
 
+async function isBackendReachable(): Promise<boolean> {
+  if (backendSupportState === 'available') return true;
+  if (backendSupportState === 'unavailable') return false;
+  try {
+    const res = await fetch(apiUrl('/api/health'), {
+      method: 'GET',
+      credentials: 'include',
+      redirect: 'manual',
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('application/json')) {
+      backendSupportState = 'available';
+      return true;
+    }
+  } catch {
+    // offline or static host
+  }
+  backendSupportState = 'unavailable';
+  return false;
+}
+
 async function tryOptionalBackendAuth(
   endpoint: '/api/auth/register' | '/api/auth/login',
   body: Record<string, unknown>
 ): Promise<AuthSessionPayload | null> {
+  const available = await isBackendReachable();
+  if (!available) return null;
   try {
     const res = await fetch(apiUrl(endpoint), {
       method: 'POST',
@@ -163,7 +250,8 @@ async function tryOptionalBackendAuth(
       redirect: 'manual',
       body: JSON.stringify(body),
     });
-    if (res.type === 'opaqueredirect' || res.status === 0 || !res.ok) {
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) {
       return null;
     }
     const data = (await res.json().catch(() => null)) as AuthSessionPayload | null;
@@ -176,35 +264,42 @@ async function tryOptionalBackendAuth(
   }
 }
 
-async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
+async function tryOptionalApi<T>(url: string, init: RequestInit = {}): Promise<T | null> {
+  const available = await isBackendReachable();
+  if (!available) return null;
+
   const token = await getActiveAuthToken();
+  if (!token || token.startsWith('local_')) {
+    return null;
+  }
+
   const headers = new Headers(init.headers || {});
-  if (token && !headers.has('Authorization')) {
+  if (!headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const resolvedUrl = url.startsWith('http') ? url : apiUrl(url);
-  const res = await fetch(resolvedUrl, {
-    ...init,
-    headers,
-    credentials: 'include',
-    redirect: 'manual',
-  });
-
-  if (res.type === 'opaqueredirect' || res.status === 0) {
-    throw new Error('Request unavailable in current preview session.');
+  try {
+    const resolvedUrl = url.startsWith('http') ? url : apiUrl(url);
+    const res = await fetch(resolvedUrl, {
+      ...init,
+      headers,
+      credentials: 'include',
+      redirect: 'manual',
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) {
+      return null;
+    }
+    return (await res.json().catch(() => null)) as T | null;
+  } catch {
+    return null;
   }
-
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    const errMsg = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
-    throw new Error(errMsg);
-  }
-  return data as T;
 }
+
+// --- Authentication (100% LocalStorage + Optional Silent Backend Sync) ---
 
 export async function registerWithMobile(params: {
   phoneNumber: string;
@@ -227,12 +322,16 @@ export async function registerWithMobile(params: {
   const users = readLocalUsers();
   const now = Date.now();
   const existing = users[phoneNormalized];
+  const isAdminAccount = existing?.isAdmin || phoneNormalized === ADMIN_PHONE_NORMALIZED;
 
   const record: LocalUserRecord = existing
     ? {
         ...existing,
         phoneNumber: cleanPhone,
         password: params.password,
+        isAdmin: isAdminAccount,
+        isOnline: true,
+        devicePlatform: detectDevicePlatform(),
         updatedAt: now,
       }
     : {
@@ -241,7 +340,10 @@ export async function registerWithMobile(params: {
         phoneNormalized,
         password: params.password,
         displayName: cleanPhone,
-        isAdmin: false,
+        isAdmin: isAdminAccount,
+        isBlocked: false,
+        isOnline: true,
+        devicePlatform: detectDevicePlatform(),
         createdAt: now,
         updatedAt: now,
       };
@@ -253,8 +355,9 @@ export async function registerWithMobile(params: {
   memoryBearerToken = localPayload.token || null;
   writeLocalSession(localPayload);
   notifySessionListeners(localPayload);
+  notifyDataChangeListeners(true);
 
-  // Silently attempt backend registration in background if server is available (never throws)
+  // Optional silent backend sync (never fails registration if backend is absent like on Vercel)
   void tryOptionalBackendAuth('/api/auth/register', {
     phoneNumber: cleanPhone,
     displayName: cleanPhone,
@@ -275,6 +378,7 @@ export async function registerWithMobile(params: {
       memoryBearerToken = serverPayload.token || null;
       writeLocalSession(serverPayload);
       notifySessionListeners(serverPayload);
+      notifyDataChangeListeners(true);
     }
   });
 
@@ -302,6 +406,7 @@ export async function loginWithMobile(params: {
     if (localMatch.password !== params.password) {
       throw new Error('Invalid phone number or password.');
     }
+    localMatch.isOnline = true;
     localMatch.updatedAt = Date.now();
     users[phoneNormalized] = localMatch;
     writeLocalUsers(users);
@@ -310,8 +415,8 @@ export async function loginWithMobile(params: {
     memoryBearerToken = localPayload.token || null;
     writeLocalSession(localPayload);
     notifySessionListeners(localPayload);
+    notifyDataChangeListeners(true);
 
-    // Optional silent backend sync if server is online
     void tryOptionalBackendAuth('/api/auth/login', {
       phoneNumber: cleanPhone,
       password: params.password,
@@ -334,7 +439,7 @@ export async function loginWithMobile(params: {
     return localPayload;
   }
 
-  // If account wasn't in localStorage yet (e.g., server-bootstrapped admin), check optional server silently
+  // Optional silent server check if user was provisioned on backend
   const serverPayload = await tryOptionalBackendAuth('/api/auth/login', {
     phoneNumber: cleanPhone,
     password: params.password,
@@ -350,6 +455,8 @@ export async function loginWithMobile(params: {
       password: params.password,
       displayName: serverPayload.sessionUser.displayName || cleanPhone,
       isAdmin: serverPayload.sessionUser.isAdmin,
+      isOnline: true,
+      devicePlatform: detectDevicePlatform(),
       token: serverPayload.token,
       createdAt: now,
       updatedAt: now,
@@ -358,6 +465,7 @@ export async function loginWithMobile(params: {
     memoryBearerToken = serverPayload.token || null;
     writeLocalSession(serverPayload);
     notifySessionListeners(serverPayload);
+    notifyDataChangeListeners(true);
     return serverPayload;
   }
 
@@ -372,13 +480,18 @@ export async function restoreServerSession(): Promise<AuthSessionPayload | null>
     return localSession;
   }
 
+  if (!(await isBackendReachable())) {
+    return null;
+  }
+
   try {
     const res = await fetch(apiUrl('/api/auth/me'), {
       method: 'GET',
       credentials: 'include',
       redirect: 'manual',
     });
-    if (res.type === 'opaqueredirect' || res.status === 0 || !res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) return null;
     const data = (await res.json()) as AuthSessionPayload;
     if (data.token) {
       memoryBearerToken = data.token;
@@ -395,28 +508,36 @@ export async function logoutUnified(): Promise<void> {
   memoryBearerToken = null;
   writeLocalSession(null);
   notifySessionListeners(null);
-  try {
-    await fetch(apiUrl('/api/auth/logout'), {
-      method: 'POST',
-      credentials: 'include',
-      redirect: 'manual',
-    });
-  } catch {
-    // ignore network failures during logout
+  if (await isBackendReachable()) {
+    try {
+      await fetch(apiUrl('/api/auth/logout'), {
+        method: 'POST',
+        credentials: 'include',
+        redirect: 'manual',
+      });
+    } catch {
+      // ignore network failures during logout
+    }
   }
 }
 
 // --- Profile & User Management ---
 
 export async function updateUserPresence(isOnline: boolean): Promise<void> {
-  try {
-    await apiFetch('/api/users/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ isOnline }),
-    });
-  } catch {
-    // ignore background presence errors
+  if (currentSession) {
+    const users = readLocalUsers();
+    const norm = normalizePhoneDigits(currentSession.sessionUser.phoneNumber);
+    if (users[norm]) {
+      users[norm].isOnline = isOnline;
+      users[norm].updatedAt = Date.now();
+      writeLocalUsers(users);
+      notifyDataChangeListeners(true);
+    }
   }
+  await tryOptionalApi('/api/users/me', {
+    method: 'PATCH',
+    body: JSON.stringify({ isOnline }),
+  });
 }
 
 export async function updateUserAccountDetails(
@@ -425,62 +546,73 @@ export async function updateUserAccountDetails(
   const cleanPhone = phoneNumber.trim();
   const normalized = normalizePhoneDigits(cleanPhone);
 
-  if (currentSession) {
-    const users = readLocalUsers();
-    const oldNorm = normalizePhoneDigits(currentSession.sessionUser.phoneNumber);
-    const existing = users[oldNorm];
-    if (existing) {
-      delete users[oldNorm];
-      users[normalized || oldNorm] = {
-        ...existing,
-        phoneNumber: cleanPhone,
-        phoneNormalized: normalized || oldNorm,
-        displayName: cleanPhone,
-        updatedAt: Date.now(),
-      };
-      writeLocalUsers(users);
-    }
-
-    const updatedPayload: AuthSessionPayload = {
-      ...currentSession,
-      sessionUser: {
-        ...currentSession.sessionUser,
-        displayName: cleanPhone,
-        phoneNumber: cleanPhone,
-      },
-      profile: {
-        ...currentSession.profile,
-        displayName: cleanPhone,
-        updatedAt: Date.now(),
-      },
-      privateInfo: {
-        ...currentSession.privateInfo,
-        phoneNumber: cleanPhone,
-        updatedAt: Date.now(),
-      },
-    };
-    writeLocalSession(updatedPayload);
-    notifySessionListeners(updatedPayload);
-
-    try {
-      const res = await apiFetch<{ profile: UserProfile; privateInfo: UserPrivateInfo }>(
-        '/api/users/me',
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ displayName: cleanPhone, phoneNumber: cleanPhone, email: '' }),
-        }
-      );
-      return res;
-    } catch {
-      return { profile: updatedPayload.profile, privateInfo: updatedPayload.privateInfo };
-    }
+  if (normalized.length < 7 || normalized.length > 15) {
+    throw new Error('Please enter a valid phone number (7 to 15 digits).');
   }
 
-  throw new Error('No active session.');
+  if (!currentSession) {
+    throw new Error('No active session.');
+  }
+
+  const users = readLocalUsers();
+  const oldNorm = normalizePhoneDigits(currentSession.sessionUser.phoneNumber);
+  const existing = users[oldNorm];
+  if (existing) {
+    delete users[oldNorm];
+    users[normalized] = {
+      ...existing,
+      phoneNumber: cleanPhone,
+      phoneNormalized: normalized,
+      displayName: cleanPhone,
+      updatedAt: Date.now(),
+    };
+    writeLocalUsers(users);
+  }
+
+  const updatedPayload: AuthSessionPayload = {
+    ...currentSession,
+    sessionUser: {
+      ...currentSession.sessionUser,
+      displayName: cleanPhone,
+      phoneNumber: cleanPhone,
+    },
+    profile: {
+      ...currentSession.profile,
+      displayName: cleanPhone,
+      updatedAt: Date.now(),
+    },
+    privateInfo: {
+      ...currentSession.privateInfo,
+      phoneNumber: cleanPhone,
+      updatedAt: Date.now(),
+    },
+  };
+  writeLocalSession(updatedPayload);
+  notifySessionListeners(updatedPayload);
+  notifyDataChangeListeners(true);
+
+  const serverRes = await tryOptionalApi<{ profile: UserProfile; privateInfo: UserPrivateInfo }>(
+    '/api/users/me',
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ displayName: cleanPhone, phoneNumber: cleanPhone, email: '' }),
+    }
+  );
+  return serverRes || { profile: updatedPayload.profile, privateInfo: updatedPayload.privateInfo };
 }
 
 export async function setUserBlockedStatus(userId: string, isBlocked: boolean): Promise<void> {
-  await apiFetch(`/api/users/${encodeURIComponent(userId)}/block`, {
+  const users = readLocalUsers();
+  for (const key of Object.keys(users)) {
+    if (users[key].uid === userId) {
+      users[key].isBlocked = isBlocked;
+      users[key].updatedAt = Date.now();
+    }
+  }
+  writeLocalUsers(users);
+  notifyDataChangeListeners(true);
+
+  await tryOptionalApi(`/api/users/${encodeURIComponent(userId)}/block`, {
     method: 'PATCH',
     body: JSON.stringify({ isBlocked }),
   });
@@ -490,20 +622,43 @@ export async function resetUserPasswordAdmin(
   userId: string,
   newPassword: string
 ): Promise<void> {
-  await apiFetch(`/api/users/${encodeURIComponent(userId)}/reset-password`, {
+  if (!newPassword || newPassword.length < 4) {
+    throw new Error('New password must be at least 4 characters.');
+  }
+  const users = readLocalUsers();
+  for (const key of Object.keys(users)) {
+    if (users[key].uid === userId) {
+      users[key].password = newPassword;
+      users[key].updatedAt = Date.now();
+    }
+  }
+  writeLocalUsers(users);
+  notifyDataChangeListeners(true);
+
+  await tryOptionalApi(`/api/users/${encodeURIComponent(userId)}/reset-password`, {
     method: 'POST',
     body: JSON.stringify({ newPassword }),
   });
 }
 
 export async function setAdminRole(uid: string, grant: boolean): Promise<void> {
-  await apiFetch('/api/admin/roles', {
+  const users = readLocalUsers();
+  for (const key of Object.keys(users)) {
+    if (users[key].uid === uid) {
+      users[key].isAdmin = grant;
+      users[key].updatedAt = Date.now();
+    }
+  }
+  writeLocalUsers(users);
+  notifyDataChangeListeners(true);
+
+  await tryOptionalApi('/api/admin/roles', {
     method: 'POST',
     body: JSON.stringify({ uid, grant }),
   });
 }
 
-// --- Support Requests & Messages ---
+// --- Support Requests & Messages (LocalStorage First + Optional Server Sync) ---
 
 export async function createSupportRequest(params: {
   userDisplayName: string;
@@ -511,25 +666,97 @@ export async function createSupportRequest(params: {
   issueTitle: string;
   issueDescription: string;
 }): Promise<SupportRequest> {
-  const res = await apiFetch<{ request: SupportRequest }>('/api/support-requests', {
+  const user = currentSession?.sessionUser;
+  if (!user) {
+    throw new Error('Please sign in first.');
+  }
+
+  const now = Date.now();
+  const requestId = `req_${now}_${Math.random().toString(36).slice(2, 8)}`;
+  const localReq: SupportRequest = {
+    requestId,
+    userId: user.uid,
+    userDisplayName: params.userDisplayName || params.phoneNumber || user.phoneNumber || 'User',
+    userPhoneMasked: maskPhoneNumber(params.phoneNumber),
+    userPhoneFull: params.phoneNumber,
+    issueTitle: params.issueTitle.trim() || 'Screen Sharing Support Request',
+    issueDescription: params.issueDescription.trim(),
+    deviceType: detectDevicePlatform(),
+    status: 'pending',
+    adminId: '',
+    adminName: '',
+    consentGranted: false,
+    screenSharingActive: false,
+    voiceActive: false,
+    rejectionReason: '',
+    durationSeconds: 0,
+    startedAtMs: 0,
+    endedAtMs: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const requests = readLocalRequests();
+  requests[requestId] = localReq;
+  writeLocalRequests(requests);
+  notifyDataChangeListeners(true);
+
+  const serverRes = await tryOptionalApi<{ request: SupportRequest }>('/api/support-requests', {
     method: 'POST',
     body: JSON.stringify({
       ...params,
       deviceType: detectDevicePlatform(),
     }),
   });
-  return res.request;
+  if (serverRes?.request) {
+    const latest = readLocalRequests();
+    delete latest[requestId];
+    latest[serverRes.request.requestId] = serverRes.request;
+    writeLocalRequests(latest);
+    notifyDataChangeListeners(true);
+    return serverRes.request;
+  }
+
+  return localReq;
+}
+
+function updateLocalRequest(requestId: string, updater: (req: SupportRequest) => SupportRequest) {
+  const requests = readLocalRequests();
+  const existing = requests[requestId];
+  if (!existing) return;
+  requests[requestId] = updater(existing);
+  writeLocalRequests(requests);
+  notifyDataChangeListeners(true);
 }
 
 export async function acceptSupportRequest(requestId: string): Promise<void> {
-  await apiFetch(`/api/support-requests/${encodeURIComponent(requestId)}`, {
+  const admin = currentSession?.sessionUser;
+  updateLocalRequest(requestId, (req) => ({
+    ...req,
+    status: 'accepted',
+    adminId: admin?.uid || 'admin',
+    adminName: admin?.phoneNumber || admin?.displayName || 'Support Admin',
+    updatedAt: Date.now(),
+  }));
+
+  await tryOptionalApi(`/api/support-requests/${encodeURIComponent(requestId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ action: 'accept' }),
   });
 }
 
 export async function rejectSupportRequest(requestId: string, reason: string): Promise<void> {
-  await apiFetch(`/api/support-requests/${encodeURIComponent(requestId)}`, {
+  updateLocalRequest(requestId, (req) => ({
+    ...req,
+    status: 'rejected',
+    rejectionReason: reason,
+    screenSharingActive: false,
+    voiceActive: false,
+    endedAtMs: Date.now(),
+    updatedAt: Date.now(),
+  }));
+
+  await tryOptionalApi(`/api/support-requests/${encodeURIComponent(requestId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ action: 'reject', reason }),
   });
@@ -540,7 +767,17 @@ export async function grantConsentAndStartSharing(
   voiceActive: boolean,
   startedAtMs: number
 ): Promise<void> {
-  await apiFetch(`/api/support-requests/${encodeURIComponent(requestId)}`, {
+  updateLocalRequest(requestId, (req) => ({
+    ...req,
+    consentGranted: true,
+    screenSharingActive: true,
+    status: 'sharing_active',
+    voiceActive,
+    startedAtMs: req.startedAtMs || startedAtMs || Date.now(),
+    updatedAt: Date.now(),
+  }));
+
+  await tryOptionalApi(`/api/support-requests/${encodeURIComponent(requestId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ action: 'consent_start', voiceActive, startedAtMs }),
   });
@@ -551,7 +788,16 @@ export async function stopScreenSharingInSession(
   durationSeconds: number,
   voiceActive: boolean
 ): Promise<void> {
-  await apiFetch(`/api/support-requests/${encodeURIComponent(requestId)}`, {
+  updateLocalRequest(requestId, (req) => ({
+    ...req,
+    screenSharingActive: false,
+    status: req.status === 'sharing_active' ? 'accepted' : req.status,
+    durationSeconds,
+    voiceActive,
+    updatedAt: Date.now(),
+  }));
+
+  await tryOptionalApi(`/api/support-requests/${encodeURIComponent(requestId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ action: 'stop_sharing', durationSeconds, voiceActive }),
   });
@@ -562,7 +808,14 @@ export async function updateSessionVoiceState(
   voiceActive: boolean,
   startedAtMs: number
 ): Promise<void> {
-  await apiFetch(`/api/support-requests/${encodeURIComponent(requestId)}`, {
+  updateLocalRequest(requestId, (req) => ({
+    ...req,
+    voiceActive,
+    startedAtMs: req.startedAtMs || startedAtMs,
+    updatedAt: Date.now(),
+  }));
+
+  await tryOptionalApi(`/api/support-requests/${encodeURIComponent(requestId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ action: 'voice_state', voiceActive, startedAtMs }),
   });
@@ -573,7 +826,17 @@ export async function endSupportSession(
   durationSeconds: number,
   targetStatus: 'completed' | 'cancelled' = 'completed'
 ): Promise<void> {
-  await apiFetch(`/api/support-requests/${encodeURIComponent(requestId)}`, {
+  updateLocalRequest(requestId, (req) => ({
+    ...req,
+    status: targetStatus,
+    screenSharingActive: false,
+    voiceActive: false,
+    durationSeconds,
+    endedAtMs: Date.now(),
+    updatedAt: Date.now(),
+  }));
+
+  await tryOptionalApi(`/api/support-requests/${encodeURIComponent(requestId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ action: 'end', durationSeconds, targetStatus }),
   });
@@ -584,7 +847,25 @@ export async function sendSupportMessage(params: {
   senderRole: 'user' | 'admin';
   text: string;
 }): Promise<SupportMessage> {
-  const res = await apiFetch<{ message: SupportMessage }>(
+  const user = currentSession?.sessionUser;
+  const now = Date.now();
+  const localMsg: SupportMessage = {
+    messageId: `msg_${now}_${Math.random().toString(36).slice(2, 8)}`,
+    requestId: params.requestId,
+    senderId: user?.uid || 'local',
+    senderName: user?.phoneNumber || user?.displayName || (params.senderRole === 'admin' ? 'Admin' : 'User'),
+    senderRole: params.senderRole,
+    text: params.text,
+    createdAt: now,
+  };
+
+  const allMsgs = readLocalMessages();
+  const existing = allMsgs[params.requestId] || [];
+  allMsgs[params.requestId] = [...existing, localMsg];
+  writeLocalMessages(allMsgs);
+  notifyDataChangeListeners(true);
+
+  const serverRes = await tryOptionalApi<{ message: SupportMessage }>(
     `/api/support-requests/${encodeURIComponent(params.requestId)}/messages`,
     {
       method: 'POST',
@@ -594,43 +875,57 @@ export async function sendSupportMessage(params: {
       }),
     }
   );
-  return res.message;
+  return serverRes?.message || localMsg;
 }
 
-// --- Real-Time Subscriptions (WebSocket Event Push + Polling Fallback) ---
+// --- Real-Time Subscriptions (LocalStorage + BroadcastChannel + Optional Server Sync) ---
 
 export function subscribeToCurrentProfile(
   onUpdate: (profile: UserProfile | null, privateInfo: UserPrivateInfo | null) => void
 ): () => void {
   let active = true;
 
-  const refresh = async () => {
-    try {
-      const data = await apiFetch<AuthSessionPayload>('/api/auth/me');
-      if (!active) return;
-      if (data.token) {
-        memoryBearerToken = data.token;
-      }
-      onUpdate(data.profile, data.privateInfo);
-    } catch {
-      // ignore transient or offline errors
+  const pushLocal = () => {
+    if (!active || !currentSession) return;
+    const users = readLocalUsers();
+    const norm = normalizePhoneDigits(currentSession.sessionUser.phoneNumber);
+    const rec = users[norm];
+    if (rec) {
+      const payload = buildPayloadFromLocalRecord(rec);
+      onUpdate(payload.profile, payload.privateInfo);
+    } else {
+      onUpdate(currentSession.profile, currentSession.privateInfo);
     }
   };
 
-  void refresh();
+  const refreshServer = async () => {
+    const data = await tryOptionalApi<AuthSessionPayload>('/api/auth/me');
+    if (!active || !data) return;
+    if (data.token) {
+      memoryBearerToken = data.token;
+    }
+    onUpdate(data.profile, data.privateInfo);
+  };
+
+  pushLocal();
+  void refreshServer();
+
+  const onLocalChange = () => pushLocal();
+  dataChangeListeners.add(onLocalChange);
 
   const unsubWs = signalingService.onEvent((evt) => {
     if (evt.type === 'data:users_updated') {
-      void refresh();
+      void refreshServer();
     }
   });
 
   const timer = window.setInterval(() => {
-    void refresh();
+    void refreshServer();
   }, 15000);
 
   return () => {
     active = false;
+    dataChangeListeners.delete(onLocalChange);
     unsubWs();
     window.clearInterval(timer);
   };
@@ -641,16 +936,38 @@ export function subscribeToSupportRequests(
 ): () => void {
   let active = true;
 
-  const refresh = async () => {
-    try {
-      const data = await apiFetch<{ requests: SupportRequest[] }>('/api/support-requests');
-      if (active) onUpdate(data.requests || []);
-    } catch {
-      // ignore transient or offline errors
+  const getFilteredLocalRequests = (): SupportRequest[] => {
+    const all = Object.values(readLocalRequests());
+    const user = currentSession?.sessionUser;
+    const filtered = user?.isAdmin
+      ? all
+      : all.filter((r) => !user || r.userId === user.uid || r.userPhoneFull === user.phoneNumber);
+    return filtered.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  };
+
+  const pushLocal = () => {
+    if (active) {
+      onUpdate(getFilteredLocalRequests());
     }
   };
 
-  void refresh();
+  const refreshServer = async () => {
+    const data = await tryOptionalApi<{ requests: SupportRequest[] }>('/api/support-requests');
+    if (active && data?.requests) {
+      const map = readLocalRequests();
+      for (const req of data.requests) {
+        map[req.requestId] = req;
+      }
+      writeLocalRequests(map);
+      onUpdate(getFilteredLocalRequests());
+    }
+  };
+
+  pushLocal();
+  void refreshServer();
+
+  const onLocalChange = () => pushLocal();
+  dataChangeListeners.add(onLocalChange);
 
   const unsubWs = signalingService.onEvent((evt) => {
     if (
@@ -662,16 +979,18 @@ export function subscribeToSupportRequests(
       evt.type === 'session:screen_stopped' ||
       evt.type === 'session:ended'
     ) {
-      void refresh();
+      pushLocal();
+      void refreshServer();
     }
   });
 
   const timer = window.setInterval(() => {
-    void refresh();
+    void refreshServer();
   }, 8000);
 
   return () => {
     active = false;
+    dataChangeListeners.delete(onLocalChange);
     unsubWs();
     window.clearInterval(timer);
   };
@@ -686,39 +1005,70 @@ export function subscribeToAdminUsersDirectory(
 ): () => void {
   let active = true;
 
-  const refresh = async () => {
-    try {
-      const data = await apiFetch<{
-        users: UserProfile[];
-        privateInfos: Record<string, UserPrivateInfo>;
-        admins: AdminUser[];
-      }>('/api/users');
-      if (active) {
-        onUpdate({
-          users: data.users || [],
-          privateInfos: data.privateInfos || {},
-          admins: data.admins || [],
+  const buildLocalDirectory = () => {
+    const localUsers = Object.values(readLocalUsers());
+    const users: UserProfile[] = [];
+    const privateInfos: Record<string, UserPrivateInfo> = {};
+    const admins: AdminUser[] = [];
+
+    for (const rec of localUsers) {
+      const payload = buildPayloadFromLocalRecord(rec);
+      users.push(payload.profile);
+      privateInfos[rec.uid] = payload.privateInfo;
+      if (rec.isAdmin) {
+        admins.push({
+          uid: rec.uid,
+          email: '',
+          phoneNumber: rec.phoneNumber,
+          displayName: rec.phoneNumber,
+          createdAt: rec.createdAt,
         });
       }
-    } catch {
-      // ignore transient errors
+    }
+    return { users, privateInfos, admins };
+  };
+
+  const pushLocal = () => {
+    if (active) {
+      onUpdate(buildLocalDirectory());
     }
   };
 
-  void refresh();
+  const refreshServer = async () => {
+    const data = await tryOptionalApi<{
+      users: UserProfile[];
+      privateInfos: Record<string, UserPrivateInfo>;
+      admins: AdminUser[];
+    }>('/api/users');
+    if (active && data) {
+      onUpdate({
+        users: data.users || [],
+        privateInfos: data.privateInfos || {},
+        admins: data.admins || [],
+      });
+    }
+  };
+
+  pushLocal();
+  void refreshServer();
+
+  const onLocalChange = () => pushLocal();
+  dataChangeListeners.add(onLocalChange);
 
   const unsubWs = signalingService.onEvent((evt) => {
     if (evt.type === 'data:users_updated') {
-      void refresh();
+      pushLocal();
+      void refreshServer();
     }
   });
 
   const timer = window.setInterval(() => {
-    void refresh();
+    void refreshServer();
   }, 10000);
 
   return () => {
     active = false;
+    dataChangeListeners.delete(onLocalChange);
     unsubWs();
     window.clearInterval(timer);
   };
@@ -730,34 +1080,47 @@ export function subscribeToSessionMessages(
 ): () => void {
   let active = true;
 
-  const refresh = async () => {
-    try {
-      const data = await apiFetch<{ messages: SupportMessage[] }>(
-        `/api/support-requests/${encodeURIComponent(requestId)}/messages`
-      );
-      if (active) onUpdate(data.messages || []);
-    } catch {
-      // ignore transient errors
+  const pushLocal = () => {
+    if (!active) return;
+    const allMsgs = readLocalMessages();
+    onUpdate(allMsgs[requestId] || []);
+  };
+
+  const refreshServer = async () => {
+    const data = await tryOptionalApi<{ messages: SupportMessage[] }>(
+      `/api/support-requests/${encodeURIComponent(requestId)}/messages`
+    );
+    if (active && data?.messages) {
+      const allMsgs = readLocalMessages();
+      allMsgs[requestId] = data.messages;
+      writeLocalMessages(allMsgs);
+      onUpdate(data.messages);
     }
   };
 
-  void refresh();
+  pushLocal();
+  void refreshServer();
+
+  const onLocalChange = () => pushLocal();
+  dataChangeListeners.add(onLocalChange);
 
   const unsubWs = signalingService.onEvent((evt) => {
     if (
       (evt.type === 'data:messages_updated' || evt.type === 'chat:message') &&
       evt.requestId === requestId
     ) {
-      void refresh();
+      pushLocal();
+      void refreshServer();
     }
   });
 
   const timer = window.setInterval(() => {
-    void refresh();
+    void refreshServer();
   }, 6000);
 
   return () => {
     active = false;
+    dataChangeListeners.delete(onLocalChange);
     unsubWs();
     window.clearInterval(timer);
   };

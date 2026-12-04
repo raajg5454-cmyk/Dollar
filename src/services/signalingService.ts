@@ -6,6 +6,7 @@ export type WsConnectionStatus = 'disconnected' | 'connecting' | 'authenticated'
 
 export class SignalingService {
   private ws: WebSocket | null = null;
+  private localChannel: BroadcastChannel | null = null;
   private status: WsConnectionStatus = 'disconnected';
   private listeners = new Set<SignalingEventHandler>();
   private statusListeners = new Set<(status: WsConnectionStatus) => void>();
@@ -15,6 +16,8 @@ export class SignalingService {
   private currentRole: 'user' | 'admin' = 'user';
   private activeRoomId: string | null = null;
   private destroyed = false;
+  private everConnectedWs = false;
+  private failedWsAttempts = 0;
 
   getStatus(): WsConnectionStatus {
     return this.status;
@@ -42,10 +45,29 @@ export class SignalingService {
     }
   }
 
+  private ensureLocalChannel() {
+    if (this.localChannel || typeof BroadcastChannel === 'undefined') return;
+    this.localChannel = new BroadcastChannel('rhs_signaling_v1');
+    this.localChannel.onmessage = (evt) => {
+      const data = evt.data as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object') return;
+      for (const cb of this.listeners) {
+        cb(data);
+      }
+    };
+  }
+
   connect(token: string, role: 'user' | 'admin') {
     this.destroyed = false;
     this.currentToken = token;
     this.currentRole = role;
+    this.ensureLocalChannel();
+
+    // Pure localStorage token (no backend WebSocket server like Vercel static hosting)
+    if (token.startsWith('local_')) {
+      this.setStatus('authenticated');
+      return;
+    }
 
     if (
       this.ws &&
@@ -70,10 +92,18 @@ export class SignalingService {
     this.setStatus('connecting');
     const wsUrl = getWsUrl();
 
-    const socket = new WebSocket(wsUrl);
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch {
+      this.setStatus('authenticated');
+      return;
+    }
     this.ws = socket;
 
     socket.onopen = () => {
+      this.everConnectedWs = true;
+      this.failedWsAttempts = 0;
       if (this.currentToken) {
         this.send({
           type: 'auth',
@@ -101,7 +131,7 @@ export class SignalingService {
           this.send({ type: 'join_room', requestId: this.activeRoomId });
         }
       } else if (parsed.type === 'auth:error') {
-        this.setStatus('error');
+        this.setStatus('authenticated');
       }
 
       for (const cb of this.listeners) {
@@ -110,7 +140,7 @@ export class SignalingService {
     };
 
     socket.onerror = () => {
-      this.setStatus('error');
+      // Handled smoothly in onclose fallback
     };
 
     socket.onclose = () => {
@@ -119,19 +149,32 @@ export class SignalingService {
         this.pingTimer = null;
       }
       this.ws = null;
-      if (!this.destroyed) {
-        this.setStatus('disconnected');
-        this.reconnectTimer = window.setTimeout(() => {
-          this.openSocket();
-        }, 2500);
+      if (this.destroyed) return;
+
+      this.failedWsAttempts += 1;
+      // On static hosts like Vercel where no /ws server exists, fall back cleanly to local BroadcastChannel
+      if (!this.everConnectedWs && this.failedWsAttempts >= 2) {
+        this.setStatus('authenticated');
+        return;
       }
+
+      this.setStatus('disconnected');
+      this.reconnectTimer = window.setTimeout(() => {
+        this.openSocket();
+      }, 3000);
     };
   }
 
   joinRoom(requestId: string) {
     this.activeRoomId = requestId;
-    if (this.status === 'authenticated') {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.status === 'authenticated') {
       this.send({ type: 'join_room', requestId });
+    } else if (this.localChannel) {
+      this.localChannel.postMessage({
+        type: 'peer:joined',
+        requestId,
+        role: this.currentRole,
+      });
     }
   }
 
@@ -143,6 +186,18 @@ export class SignalingService {
   send(payload: Record<string, unknown>) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
+      return;
+    }
+    if (this.localChannel) {
+      try {
+        this.localChannel.postMessage({
+          ...payload,
+          fromRole: this.currentRole,
+          relayedAt: Date.now(),
+        });
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -161,6 +216,10 @@ export class SignalingService {
     if (this.ws) {
       this.ws.close();
       this.ws = null;
+    }
+    if (this.localChannel) {
+      this.localChannel.close();
+      this.localChannel = null;
     }
     this.setStatus('disconnected');
   }

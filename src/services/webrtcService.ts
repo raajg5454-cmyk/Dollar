@@ -17,12 +17,13 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 export async function fetchIceServers(): Promise<RTCIceServer[]> {
   try {
     const token = await getActiveAuthToken();
-    if (!token) return DEFAULT_ICE_SERVERS;
+    if (!token || token.startsWith('local_')) return DEFAULT_ICE_SERVERS;
     const res = await fetch(apiUrl('/api/ice-config'), {
       headers: { Authorization: `Bearer ${token}` },
       credentials: 'include',
     });
-    if (!res.ok) return DEFAULT_ICE_SERVERS;
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) return DEFAULT_ICE_SERVERS;
     const data = (await res.json()) as { iceServers?: RTCIceServer[] };
     return Array.isArray(data.iceServers) && data.iceServers.length > 0
       ? data.iceServers
