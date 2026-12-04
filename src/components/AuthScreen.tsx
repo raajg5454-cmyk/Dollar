@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Lock,
   Phone,
@@ -6,80 +6,40 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
-  ExternalLink,
 } from 'lucide-react';
 import {
-  fetchBootstrapStatus,
   loginWithMobile,
-  PreviewSessionError,
   registerWithMobile,
-  setupFirstAdminWithMobile,
 } from '../services/dataService';
 import { normalizePhoneDigits } from '../types';
 import { SupportMascotIllustration } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AndroidApkTopBanner } from './AndroidApkTopBanner';
 
-type AuthMode = 'login' | 'register' | 'setup_admin' | 'forgot';
+type AuthMode = 'login' | 'register';
 
 export function AuthScreen() {
   const [mode, setMode] = useState<AuthMode>('login');
-  const [hasAdmin, setHasAdmin] = useState<boolean>(true);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
-  const [showOpenTabCta, setShowOpenTabCta] = useState(false);
-
-  const isInsideIframe = (() => {
-    try {
-      return typeof window !== 'undefined' && window.self !== window.top;
-    } catch {
-      return true;
-    }
-  })();
-
-  useEffect(() => {
-    let active = true;
-    fetchBootstrapStatus()
-      .then((res) => {
-        if (active) setHasAdmin(Boolean(res.hasAdmin));
-      })
-      .catch((err) => {
-        if (active && isInsideIframe && err instanceof PreviewSessionError) {
-          setShowOpenTabCta(true);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [isInsideIframe]);
-
-  const handleMobileSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setNotice(null);
-
-    if (mode === 'forgot') {
-      setNotice(
-        'Please contact your Support Administrator with your registered mobile number to reset your password safely from the Admin Console.'
-      );
-      return;
-    }
 
     const cleanDigits = normalizePhoneDigits(phoneNumber);
     if (cleanDigits.length < 7 || cleanDigits.length > 15) {
-      setError('Please enter a valid mobile number (7 to 15 digits).');
+      setError('Please enter a valid phone number (7 to 15 digits).');
       return;
     }
 
-    if (mode === 'register' || mode === 'setup_admin') {
-      if (password.length < 6) {
-        setError('Password must be at least 6 characters.');
+    if (mode === 'register') {
+      if (!password) {
+        setError('Please enter a password.');
         return;
       }
       if (password !== confirmPassword) {
@@ -89,53 +49,37 @@ export function AuthScreen() {
 
       setLoading(true);
       try {
-        if (mode === 'setup_admin') {
-          await setupFirstAdminWithMobile({
-            phoneNumber: phoneNumber.trim(),
-            password,
-            confirmPassword,
-          });
-          window.location.hash = '#/admin';
-        } else {
-          await registerWithMobile({
-            phoneNumber: phoneNumber.trim(),
-            password,
-            confirmPassword,
-          });
-        }
+        await registerWithMobile({
+          phoneNumber: phoneNumber.trim(),
+          password,
+          confirmPassword,
+        });
       } catch (err) {
-        if (err instanceof PreviewSessionError && isInsideIframe) {
-          setShowOpenTabCta(true);
-        }
-        setError(err instanceof Error ? err.message : 'Registration failed.');
+        setError(err instanceof Error ? err.message : 'Unable to create account.');
       } finally {
         setLoading(false);
       }
       return;
     }
 
-    if (mode === 'login') {
-      if (!password) {
-        setError('Please enter your password.');
-        return;
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const session = await loginWithMobile({
+        phoneNumber: phoneNumber.trim(),
+        password,
+      });
+      if (session.sessionUser.isAdmin) {
+        window.location.hash = '#/admin';
       }
-      setLoading(true);
-      try {
-        const session = await loginWithMobile({
-          phoneNumber: phoneNumber.trim(),
-          password,
-        });
-        if (session.sessionUser.isAdmin) {
-          window.location.hash = '#/admin';
-        }
-      } catch (err) {
-        if (err instanceof PreviewSessionError && isInsideIframe) {
-          setShowOpenTabCta(true);
-        }
-        setError(err instanceof Error ? err.message : 'Invalid mobile number or password.');
-      } finally {
-        setLoading(false);
-      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid phone number or password.');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -204,7 +148,6 @@ export function AuthScreen() {
                 onClick={() => {
                   setMode('login');
                   setError(null);
-                  setNotice(null);
                 }}
                 className={`min-h-[44px] rounded-xl text-sm font-semibold transition-all whitespace-nowrap ${
                   mode === 'login'
@@ -219,7 +162,6 @@ export function AuthScreen() {
                 onClick={() => {
                   setMode('register');
                   setError(null);
-                  setNotice(null);
                 }}
                 className={`min-h-[44px] rounded-xl text-sm font-semibold transition-all whitespace-nowrap ${
                   mode === 'register'
@@ -231,93 +173,48 @@ export function AuthScreen() {
               </button>
             </div>
 
-            {mode === 'setup_admin' && (
-              <div className="mt-4 p-3 rounded-xl border border-blue-200 bg-blue-50 text-[#0B1D39] text-xs max-w-sm w-full mx-auto text-center font-medium">
-                One-Time Setup: Create your primary Administrator account with Mobile Number &amp;
-                Password.
-              </div>
-            )}
-
             {error && (
-              <div className="mt-5 p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-800 text-xs sm:text-sm max-w-sm w-full mx-auto space-y-2.5">
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-                  <span>{error}</span>
-                </div>
-                {showOpenTabCta && (
-                  <a
-                    href={typeof window !== 'undefined' ? window.location.href : '/'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full min-h-[40px] px-3 rounded-lg bg-[#1652E5] hover:bg-[#1245C4] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Open App in New Tab</span>
-                  </a>
-                )}
+              <div className="mt-5 p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-800 text-xs sm:text-sm max-w-sm w-full mx-auto flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{error}</span>
               </div>
             )}
 
-            {!error && showOpenTabCta && isInsideIframe && (
-              <div className="mt-5 p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs max-w-sm w-full mx-auto space-y-2">
-                <p>
-                  Mobile Preview iframe me browser cookies block ho rahe hain. Register/Login karne ke liye app ko direct tab me kholein:
-                </p>
-                <a
-                  href={typeof window !== 'undefined' ? window.location.href : '/'}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#1652E5] hover:bg-[#1245C4] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open App in New Tab</span>
-                </a>
-              </div>
-            )}
-
-            {notice && (
-              <div className="mt-5 p-3.5 rounded-xl border border-sky-200 bg-sky-50 text-[#0B1D39] text-xs sm:text-sm max-w-sm w-full mx-auto">
-                {notice}
-              </div>
-            )}
-
-            <form onSubmit={handleMobileSubmit} className="mt-5 space-y-3.5 max-w-sm w-full mx-auto">
+            <form onSubmit={handleSubmit} className="mt-5 space-y-3.5 max-w-sm w-full mx-auto">
               <div className="relative">
                 <Phone className="w-4 h-4 text-[#0B1D39] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="tel"
                   value={phoneNumber}
                   onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder="Mobile Number"
+                  placeholder="Phone Number"
                   maxLength={24}
-                  required={mode !== 'forgot'}
+                  required
                   className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm text-[#0B1D39] font-mono tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
                 />
               </div>
 
-              {mode !== 'forgot' && (
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-[#0B1D39] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Password"
-                    required
-                    className="w-full min-h-[48px] pl-10 pr-11 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm text-[#0B1D39] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center text-slate-500 hover:text-[#0B1D39]"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              )}
+              <div className="relative">
+                <Lock className="w-4 h-4 text-[#0B1D39] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password"
+                  required
+                  className="w-full min-h-[48px] pl-10 pr-11 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm text-[#0B1D39] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center text-slate-500 hover:text-[#0B1D39]"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
 
-              {(mode === 'register' || mode === 'setup_admin') && (
+              {mode === 'register' && (
                 <div className="relative">
                   <Lock className="w-4 h-4 text-[#0B1D39] absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -331,37 +228,6 @@ export function AuthScreen() {
                 </div>
               )}
 
-              {mode === 'login' && (
-                <div className="flex items-center justify-between gap-2">
-                  {!hasAdmin ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMode('setup_admin');
-                        setError(null);
-                        setNotice(null);
-                      }}
-                      className="text-xs font-semibold text-emerald-700 hover:underline"
-                    >
-                      Setup First Admin
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('forgot');
-                      setError(null);
-                      setNotice(null);
-                    }}
-                    className="text-xs font-semibold text-[#1652E5] hover:underline"
-                  >
-                    Forgot Password?
-                  </button>
-                </div>
-              )}
-
               <button
                 type="submit"
                 disabled={loading}
@@ -371,26 +237,8 @@ export function AuthScreen() {
                   ? 'Please wait...'
                   : mode === 'login'
                   ? 'Login'
-                  : mode === 'register'
-                  ? 'Create Account'
-                  : mode === 'setup_admin'
-                  ? 'Create Admin Account'
-                  : 'Request Password Reset Help'}
+                  : 'Create Account'}
               </button>
-
-              {(mode === 'forgot' || mode === 'setup_admin') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setError(null);
-                    setNotice(null);
-                  }}
-                  className="w-full min-h-[44px] rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Back to Login
-                </button>
-              )}
             </form>
 
             <div className="mt-6 flex items-center justify-center gap-1.5 text-xs text-slate-500">

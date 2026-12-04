@@ -63,7 +63,6 @@ interface UserAppProps {
   profile: UserProfile | null;
   privateInfo: UserPrivateInfo | null;
   isAdmin: boolean;
-  firestoreConnected: boolean;
   onSwitchToAdmin: () => void;
 }
 
@@ -72,7 +71,6 @@ export function UserApp({
   profile,
   privateInfo,
   isAdmin,
-  firestoreConnected,
   onSwitchToAdmin,
 }: UserAppProps) {
   const user = session.sessionUser;
@@ -108,9 +106,7 @@ export function UserApp({
   const [historyMessages, setHistoryMessages] = useState<SupportMessage[]>([]);
 
   // Account edit form
-  const [editName, setEditName] = useState(profile?.displayName || user.displayName || '');
   const [editPhone, setEditPhone] = useState(privateInfo?.phoneNumber || user.phoneNumber || '');
-  const [editEmail, setEditEmail] = useState(privateInfo?.email || user.email || '');
   const [savingAccount, setSavingAccount] = useState(false);
   const [accountSavedMsg, setAccountSavedMsg] = useState<string | null>(null);
 
@@ -131,15 +127,8 @@ export function UserApp({
     if (privateInfo) {
       setEditPhone((prev) => prev || privateInfo.phoneNumber || '');
       setRequestPhone((prev) => prev || privateInfo.phoneNumber || '');
-      setEditEmail((prev) => prev || privateInfo.email || '');
     }
   }, [privateInfo]);
-
-  useEffect(() => {
-    if (profile?.displayName) {
-      setEditName(profile.displayName);
-    }
-  }, [profile?.displayName]);
 
   // Subscribe to user's support requests
   useEffect(() => {
@@ -279,15 +268,11 @@ export function UserApp({
     setSubmittingRequest(true);
     try {
       if (cleanPhone && cleanPhone !== (privateInfo?.phoneNumber || '')) {
-        await updateUserAccountDetails(
-          profile?.displayName || user.displayName || 'Support User',
-          cleanPhone,
-          privateInfo?.email || ''
-        );
+        await updateUserAccountDetails(cleanPhone);
         setEditPhone(cleanPhone);
       }
       const created = await createSupportRequest({
-        userDisplayName: profile?.displayName || user.displayName || 'Support User',
+        userDisplayName: cleanPhone || user.phoneNumber || 'Support User',
         phoneNumber: cleanPhone,
         issueTitle: issueTitle.trim() || 'Screen Sharing Support Request',
         issueDescription: issueDescription.trim(),
@@ -429,7 +414,7 @@ export function UserApp({
     setSavingAccount(true);
     setAccountSavedMsg(null);
     try {
-      await updateUserAccountDetails(editName, editPhone, editEmail);
+      await updateUserAccountDetails(editPhone);
       setAccountSavedMsg('Account settings saved.');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to save account settings.');
@@ -446,8 +431,8 @@ export function UserApp({
   };
 
   const displaySupported = isDisplayMediaSupported();
-  const isSystemReady = wsStatus === 'authenticated' && firestoreConnected;
-  const userName = profile?.displayName || user.displayName || 'Support User';
+  const isSystemReady = wsStatus === 'authenticated';
+  const userName = privateInfo?.phoneNumber || user.phoneNumber || profile?.displayName || 'Support User';
 
   return (
     <div className="min-h-screen bg-[#F4F7FE] text-[#0B1D39] flex flex-col pb-20 lg:pb-8">
@@ -1245,20 +1230,7 @@ export function UserApp({
               <form onSubmit={handleSaveAccount} className="mt-5 space-y-4">
                 <div>
                   <label className="block text-sm font-semibold text-[#0B1D39] mb-1.5">
-                    Display Name
-                  </label>
-                  <input
-                    type="text"
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    maxLength={80}
-                    required
-                    className="w-full min-h-[46px] px-4 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm text-[#0B1D39] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-[#0B1D39] mb-1.5">
-                    Mobile Number
+                    Phone Number
                   </label>
                   <input
                     type="tel"
@@ -1267,18 +1239,6 @@ export function UserApp({
                     placeholder="+91 98765 43210"
                     maxLength={24}
                     className="w-full min-h-[46px] px-4 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm font-mono tabular-nums text-[#0B1D39] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-[#0B1D39] mb-1.5">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={editEmail}
-                    onChange={(e) => setEditEmail(e.target.value)}
-                    maxLength={160}
-                    className="w-full min-h-[46px] px-4 rounded-xl bg-[#F4F7FE] border border-slate-200 text-sm text-[#0B1D39] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1652E5]"
                   />
                 </div>
 

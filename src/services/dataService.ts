@@ -1,18 +1,32 @@
-import { signOut, User } from 'firebase/auth';
-import { auth } from '../firebase';
 import {
   AdminUser,
   AppSessionUser,
   detectDevicePlatform,
+  normalizePhoneDigits,
   SupportMessage,
   SupportRequest,
   UserPrivateInfo,
   UserProfile,
 } from '../types';
-import { apiUrl, isLocalAppShell } from '../utils/apiBase';
+import { apiUrl } from '../utils/apiBase';
 import { signalingService } from './signalingService';
 
-// Keep Bearer session token strictly in memory (never localStorage or sessionStorage)
+const LOCAL_USERS_STORAGE_KEY = 'rhs_local_users_v1';
+const LOCAL_SESSION_STORAGE_KEY = 'rhs_local_session_v1';
+
+interface LocalUserRecord {
+  uid: string;
+  phoneNumber: string;
+  phoneNormalized: string;
+  password: string;
+  displayName: string;
+  isAdmin: boolean;
+  token?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// Keep Bearer session token in memory when synced with signaling backend
 let memoryBearerToken: string | null = null;
 
 export interface AuthSessionPayload {
@@ -49,22 +63,116 @@ export async function getActiveAuthToken(): Promise<string | null> {
   if (memoryBearerToken) {
     return memoryBearerToken;
   }
-  if (auth.currentUser) {
-    try {
-      return await auth.currentUser.getIdToken();
-    } catch {
-      return null;
-    }
+  if (currentSession?.token) {
+    return currentSession.token;
   }
   return null;
 }
 
-export class PreviewSessionError extends Error {
-  readonly isIframeRedirect: boolean;
-  constructor(message: string, isIframeRedirect = false) {
-    super(message);
-    this.name = 'PreviewSessionError';
-    this.isIframeRedirect = isIframeRedirect;
+function readLocalUsers(): Record<string, LocalUserRecord> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_USERS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, LocalUserRecord>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalUsers(users: Record<string, LocalUserRecord>) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(LOCAL_USERS_STORAGE_KEY, JSON.stringify(users));
+  } catch {
+    // ignore storage quota failures
+  }
+}
+
+function writeLocalSession(payload: AuthSessionPayload | null) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (!payload) {
+      window.localStorage.removeItem(LOCAL_SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(LOCAL_SESSION_STORAGE_KEY, JSON.stringify(payload));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readLocalSession(): AuthSessionPayload | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthSessionPayload;
+    if (parsed && parsed.sessionUser && parsed.sessionUser.uid) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function buildPayloadFromLocalRecord(record: LocalUserRecord): AuthSessionPayload {
+  const platform = detectDevicePlatform();
+  const displayName = record.displayName || record.phoneNumber;
+  return {
+    token: record.token || `local_${record.uid}`,
+    sessionUser: {
+      uid: record.uid,
+      displayName,
+      phoneNumber: record.phoneNumber,
+      email: '',
+      authProvider: 'mobile',
+      isAdmin: record.isAdmin,
+    },
+    profile: {
+      uid: record.uid,
+      displayName,
+      devicePlatform: platform,
+      isOnline: true,
+      isBlocked: false,
+      lastSeenAt: record.updatedAt,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    },
+    privateInfo: {
+      uid: record.uid,
+      phoneNumber: record.phoneNumber,
+      email: '',
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    },
+  };
+}
+
+async function tryOptionalBackendAuth(
+  endpoint: '/api/auth/register' | '/api/auth/login',
+  body: Record<string, unknown>
+): Promise<AuthSessionPayload | null> {
+  try {
+    const res = await fetch(apiUrl(endpoint), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      redirect: 'manual',
+      body: JSON.stringify(body),
+    });
+    if (res.type === 'opaqueredirect' || res.status === 0 || !res.ok) {
+      return null;
+    }
+    const data = (await res.json().catch(() => null)) as AuthSessionPayload | null;
+    if (data && data.sessionUser && data.sessionUser.uid) {
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -79,240 +187,223 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   }
 
   const resolvedUrl = url.startsWith('http') ? url : apiUrl(url);
-  let res: Response | null = null;
-  let lastNetworkErr: unknown = null;
-  const retryDelays = [700, 1500, 2500];
+  const res = await fetch(resolvedUrl, {
+    ...init,
+    headers,
+    credentials: 'include',
+    redirect: 'manual',
+  });
 
-  for (let attempt = 0; attempt < 4; attempt++) {
-    try {
-      res = await fetch(resolvedUrl, {
-        ...init,
-        headers,
-        credentials: 'include',
-        redirect: 'manual',
-      });
-      if (res.type === 'opaqueredirect' || res.status === 0) {
-        throw new PreviewSessionError(
-          'Mobile Preview iframe me browser cookies/session block ho rahe hain. Neeche "Open App in New Tab" button par tap karke app ko seedhe browser tab me kholein.',
-          true
-        );
-      }
-      break;
-    } catch (err) {
-      if (err instanceof PreviewSessionError) {
-        throw err;
-      }
-      lastNetworkErr = err;
-      if (attempt < retryDelays.length) {
-        await new Promise((r) => window.setTimeout(r, retryDelays[attempt]));
-      }
-    }
+  if (res.type === 'opaqueredirect' || res.status === 0) {
+    throw new Error('Request unavailable in current preview session.');
   }
 
-  if (!res) {
-    console.warn('API fetch network failure:', resolvedUrl, lastNetworkErr);
-    throw new PreviewSessionError(
-      isLocalAppShell()
-        ? 'Server se connect nahi ho paya. Internet check karein ya AI Studio me app ko Deploy/Share karke dubara try karein.'
-        : 'Server se connection abhi nahi ho paya. Kripya "Open App in New Tab" button par tap karke app ko seedhe browser me kholein.',
-      false
-    );
-  }
-
-  const contentType = res.headers.get('content-type') || '';
-  const rawText = await res.text();
-  let data: Record<string, unknown> = {};
-  if (rawText) {
-    try {
-      data = JSON.parse(rawText) as Record<string, unknown>;
-    } catch {
-      if (res.ok && contentType.includes('text/html')) {
-        throw new PreviewSessionError(
-          'Browser preview session verify kar raha hai. Kripya "Open App in New Tab" par tap karke app ko direct browser tab me kholein.',
-          true
-        );
-      }
-    }
-  }
-
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    if (res.status === 404) {
-      throw new Error(
-        isLocalAppShell()
-          ? 'Server abhi live nahi mila (404). AI Studio me upar "Share / Deploy" button dabakar app ko publish karein, phir Push changes to GitHub se naya APK banayein.'
-          : 'Backend API abhi live nahi mila (404). AI Studio me app ko Deploy/Publish karein ya Dev preview URL par chalayein.'
-      );
-    }
     const errMsg = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
     throw new Error(errMsg);
   }
   return data as T;
 }
 
-export async function fetchBootstrapStatus(): Promise<{ hasAdmin: boolean }> {
-  return apiFetch<{ hasAdmin: boolean }>('/api/auth/bootstrap-status');
-}
-
 export async function registerWithMobile(params: {
-  displayName?: string;
   phoneNumber: string;
-  email?: string;
   password: string;
   confirmPassword: string;
 }): Promise<AuthSessionPayload> {
-  const res = await apiFetch<AuthSessionPayload>('/api/auth/register', {
-    method: 'POST',
-    body: JSON.stringify({
-      ...params,
-      devicePlatform: detectDevicePlatform(),
-    }),
-  });
-  if (res.token) {
-    memoryBearerToken = res.token;
-  }
-  notifySessionListeners(res);
-  return res;
-}
+  const cleanPhone = params.phoneNumber.trim();
+  const phoneNormalized = normalizePhoneDigits(cleanPhone);
 
-export async function setupFirstAdminWithMobile(params: {
-  displayName?: string;
-  phoneNumber: string;
-  email?: string;
-  password: string;
-  confirmPassword: string;
-}): Promise<AuthSessionPayload> {
-  const res = await apiFetch<AuthSessionPayload>('/api/auth/setup-first-admin', {
-    method: 'POST',
-    body: JSON.stringify({
-      ...params,
-      devicePlatform: detectDevicePlatform(),
-    }),
-  });
-  if (res.token) {
-    memoryBearerToken = res.token;
+  if (phoneNormalized.length < 7 || phoneNormalized.length > 15) {
+    throw new Error('Please enter a valid phone number (7 to 15 digits).');
   }
-  notifySessionListeners(res);
-  return res;
+  if (!params.password) {
+    throw new Error('Please enter a password.');
+  }
+  if (params.password !== params.confirmPassword) {
+    throw new Error('Password and Confirm Password do not match.');
+  }
+
+  const users = readLocalUsers();
+  const now = Date.now();
+  const existing = users[phoneNormalized];
+
+  const record: LocalUserRecord = existing
+    ? {
+        ...existing,
+        phoneNumber: cleanPhone,
+        password: params.password,
+        updatedAt: now,
+      }
+    : {
+        uid: `usr_${phoneNormalized}_${now}`,
+        phoneNumber: cleanPhone,
+        phoneNormalized,
+        password: params.password,
+        displayName: cleanPhone,
+        isAdmin: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+  users[phoneNormalized] = record;
+  writeLocalUsers(users);
+
+  const localPayload = buildPayloadFromLocalRecord(record);
+  memoryBearerToken = localPayload.token || null;
+  writeLocalSession(localPayload);
+  notifySessionListeners(localPayload);
+
+  // Silently attempt backend registration in background if server is available (never throws)
+  void tryOptionalBackendAuth('/api/auth/register', {
+    phoneNumber: cleanPhone,
+    displayName: cleanPhone,
+    password: params.password,
+    confirmPassword: params.confirmPassword,
+    devicePlatform: detectDevicePlatform(),
+  }).then((serverPayload) => {
+    if (serverPayload) {
+      const updatedUsers = readLocalUsers();
+      updatedUsers[phoneNormalized] = {
+        ...record,
+        uid: serverPayload.sessionUser.uid,
+        isAdmin: serverPayload.sessionUser.isAdmin,
+        token: serverPayload.token,
+        updatedAt: Date.now(),
+      };
+      writeLocalUsers(updatedUsers);
+      memoryBearerToken = serverPayload.token || null;
+      writeLocalSession(serverPayload);
+      notifySessionListeners(serverPayload);
+    }
+  });
+
+  return localPayload;
 }
 
 export async function loginWithMobile(params: {
   phoneNumber: string;
   password: string;
 }): Promise<AuthSessionPayload> {
-  const res = await apiFetch<AuthSessionPayload>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({
-      ...params,
-      devicePlatform: detectDevicePlatform(),
-    }),
-  });
-  if (res.token) {
-    memoryBearerToken = res.token;
-  }
-  notifySessionListeners(res);
-  return res;
-}
+  const cleanPhone = params.phoneNumber.trim();
+  const phoneNormalized = normalizePhoneDigits(cleanPhone);
 
-export async function syncFirebaseUserToBackend(
-  firebaseUser: User
-): Promise<AuthSessionPayload> {
-  const idToken = await firebaseUser.getIdToken();
-  const payloadBody = JSON.stringify({
+  if (phoneNormalized.length < 7 || phoneNormalized.length > 15) {
+    throw new Error('Please enter a valid phone number (7 to 15 digits).');
+  }
+  if (!params.password) {
+    throw new Error('Please enter your password.');
+  }
+
+  const users = readLocalUsers();
+  const localMatch = users[phoneNormalized];
+
+  if (localMatch) {
+    if (localMatch.password !== params.password) {
+      throw new Error('Invalid phone number or password.');
+    }
+    localMatch.updatedAt = Date.now();
+    users[phoneNormalized] = localMatch;
+    writeLocalUsers(users);
+
+    const localPayload = buildPayloadFromLocalRecord(localMatch);
+    memoryBearerToken = localPayload.token || null;
+    writeLocalSession(localPayload);
+    notifySessionListeners(localPayload);
+
+    // Optional silent backend sync if server is online
+    void tryOptionalBackendAuth('/api/auth/login', {
+      phoneNumber: cleanPhone,
+      password: params.password,
+      devicePlatform: detectDevicePlatform(),
+    }).then((serverPayload) => {
+      if (serverPayload && serverPayload.token) {
+        const latestUsers = readLocalUsers();
+        if (latestUsers[phoneNormalized]) {
+          latestUsers[phoneNormalized].token = serverPayload.token;
+          latestUsers[phoneNormalized].uid = serverPayload.sessionUser.uid;
+          latestUsers[phoneNormalized].isAdmin = serverPayload.sessionUser.isAdmin;
+          writeLocalUsers(latestUsers);
+        }
+        memoryBearerToken = serverPayload.token;
+        writeLocalSession(serverPayload);
+        notifySessionListeners(serverPayload);
+      }
+    });
+
+    return localPayload;
+  }
+
+  // If account wasn't in localStorage yet (e.g., server-bootstrapped admin), check optional server silently
+  const serverPayload = await tryOptionalBackendAuth('/api/auth/login', {
+    phoneNumber: cleanPhone,
+    password: params.password,
     devicePlatform: detectDevicePlatform(),
   });
 
-  let res: Response | null = null;
-  let lastErr: unknown = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      res = await fetch(apiUrl('/api/auth/firebase-sync'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        credentials: 'include',
-        redirect: 'manual',
-        body: payloadBody,
-      });
-      if (res.type === 'opaqueredirect' || res.status === 0) {
-        throw new PreviewSessionError(
-          'Preview iframe session redirect hua. Kripya "Open App in New Tab" par tap karke direct tab me login karein.',
-          true
-        );
-      }
-      break;
-    } catch (err) {
-      if (err instanceof PreviewSessionError) {
-        throw err;
-      }
-      lastErr = err;
-      if (attempt < 2) {
-        await new Promise((r) => window.setTimeout(r, 900));
-      }
-    }
+  if (serverPayload) {
+    const now = Date.now();
+    users[phoneNormalized] = {
+      uid: serverPayload.sessionUser.uid,
+      phoneNumber: cleanPhone,
+      phoneNormalized,
+      password: params.password,
+      displayName: serverPayload.sessionUser.displayName || cleanPhone,
+      isAdmin: serverPayload.sessionUser.isAdmin,
+      token: serverPayload.token,
+      createdAt: now,
+      updatedAt: now,
+    };
+    writeLocalUsers(users);
+    memoryBearerToken = serverPayload.token || null;
+    writeLocalSession(serverPayload);
+    notifySessionListeners(serverPayload);
+    return serverPayload;
   }
 
-  if (!res) {
-    throw lastErr instanceof Error
-      ? lastErr
-      : new Error('Unable to reach server to sync Google session.');
-  }
-
-  const data = (await res.json().catch(() => ({}))) as AuthSessionPayload & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to verify Google account with server.');
-  }
-  memoryBearerToken = null;
-  const payload: AuthSessionPayload = {
-    token: idToken,
-    sessionUser: data.sessionUser,
-    profile: data.profile,
-    privateInfo: data.privateInfo,
-  };
-  notifySessionListeners(payload);
-  return payload;
+  throw new Error('Invalid phone number or password.');
 }
 
 export async function restoreServerSession(): Promise<AuthSessionPayload | null> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await fetch(apiUrl('/api/auth/me'), {
-        method: 'GET',
-        credentials: 'include',
-        redirect: 'manual',
-      });
-      if (res.type === 'opaqueredirect' || res.status === 0 || !res.ok) return null;
-      const data = (await res.json()) as AuthSessionPayload;
-      if (data.token) {
-        memoryBearerToken = data.token;
-      }
-      notifySessionListeners(data);
-      return data;
-    } catch {
-      if (attempt === 0) {
-        await new Promise((r) => window.setTimeout(r, 700));
-      }
-    }
+  const localSession = readLocalSession();
+  if (localSession) {
+    memoryBearerToken = localSession.token || null;
+    notifySessionListeners(localSession);
+    return localSession;
   }
-  return null;
+
+  try {
+    const res = await fetch(apiUrl('/api/auth/me'), {
+      method: 'GET',
+      credentials: 'include',
+      redirect: 'manual',
+    });
+    if (res.type === 'opaqueredirect' || res.status === 0 || !res.ok) return null;
+    const data = (await res.json()) as AuthSessionPayload;
+    if (data.token) {
+      memoryBearerToken = data.token;
+    }
+    writeLocalSession(data);
+    notifySessionListeners(data);
+    return data;
+  } catch {
+    return null;
+  }
 }
 
 export async function logoutUnified(): Promise<void> {
+  memoryBearerToken = null;
+  writeLocalSession(null);
+  notifySessionListeners(null);
   try {
-    await apiFetch('/api/auth/logout', { method: 'POST' });
+    await fetch(apiUrl('/api/auth/logout'), {
+      method: 'POST',
+      credentials: 'include',
+      redirect: 'manual',
+    });
   } catch {
     // ignore network failures during logout
   }
-  memoryBearerToken = null;
-  if (auth.currentUser) {
-    try {
-      await signOut(auth);
-    } catch {
-      // ignore
-    }
-  }
-  notifySessionListeners(null);
 }
 
 // --- Profile & User Management ---
@@ -329,31 +420,63 @@ export async function updateUserPresence(isOnline: boolean): Promise<void> {
 }
 
 export async function updateUserAccountDetails(
-  displayName: string,
-  phoneNumber: string,
-  email: string
+  phoneNumber: string
 ): Promise<{ profile: UserProfile; privateInfo: UserPrivateInfo }> {
-  const res = await apiFetch<{ profile: UserProfile; privateInfo: UserPrivateInfo }>(
-    '/api/users/me',
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ displayName, phoneNumber, email }),
-    }
-  );
+  const cleanPhone = phoneNumber.trim();
+  const normalized = normalizePhoneDigits(cleanPhone);
+
   if (currentSession) {
-    notifySessionListeners({
+    const users = readLocalUsers();
+    const oldNorm = normalizePhoneDigits(currentSession.sessionUser.phoneNumber);
+    const existing = users[oldNorm];
+    if (existing) {
+      delete users[oldNorm];
+      users[normalized || oldNorm] = {
+        ...existing,
+        phoneNumber: cleanPhone,
+        phoneNormalized: normalized || oldNorm,
+        displayName: cleanPhone,
+        updatedAt: Date.now(),
+      };
+      writeLocalUsers(users);
+    }
+
+    const updatedPayload: AuthSessionPayload = {
       ...currentSession,
       sessionUser: {
         ...currentSession.sessionUser,
-        displayName: res.profile.displayName,
-        phoneNumber: res.privateInfo.phoneNumber,
-        email: res.privateInfo.email,
+        displayName: cleanPhone,
+        phoneNumber: cleanPhone,
       },
-      profile: res.profile,
-      privateInfo: res.privateInfo,
-    });
+      profile: {
+        ...currentSession.profile,
+        displayName: cleanPhone,
+        updatedAt: Date.now(),
+      },
+      privateInfo: {
+        ...currentSession.privateInfo,
+        phoneNumber: cleanPhone,
+        updatedAt: Date.now(),
+      },
+    };
+    writeLocalSession(updatedPayload);
+    notifySessionListeners(updatedPayload);
+
+    try {
+      const res = await apiFetch<{ profile: UserProfile; privateInfo: UserPrivateInfo }>(
+        '/api/users/me',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ displayName: cleanPhone, phoneNumber: cleanPhone, email: '' }),
+        }
+      );
+      return res;
+    } catch {
+      return { profile: updatedPayload.profile, privateInfo: updatedPayload.privateInfo };
+    }
   }
-  return res;
+
+  throw new Error('No active session.');
 }
 
 export async function setUserBlockedStatus(userId: string, isBlocked: boolean): Promise<void> {
@@ -485,12 +608,12 @@ export function subscribeToCurrentProfile(
     try {
       const data = await apiFetch<AuthSessionPayload>('/api/auth/me');
       if (!active) return;
-      if (data.token && !auth.currentUser) {
+      if (data.token) {
         memoryBearerToken = data.token;
       }
       onUpdate(data.profile, data.privateInfo);
     } catch {
-      // ignore transient errors
+      // ignore transient or offline errors
     }
   };
 
@@ -523,7 +646,7 @@ export function subscribeToSupportRequests(
       const data = await apiFetch<{ requests: SupportRequest[] }>('/api/support-requests');
       if (active) onUpdate(data.requests || []);
     } catch {
-      // ignore transient errors
+      // ignore transient or offline errors
     }
   };
 

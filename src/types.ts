@@ -1,5 +1,3 @@
-import { Timestamp } from 'firebase/firestore';
-
 export type DevicePlatform = 'android_apk' | 'android_web' | 'desktop_web' | 'ios_web';
 
 export type SupportStatus =
@@ -10,7 +8,7 @@ export type SupportStatus =
   | 'completed'
   | 'cancelled';
 
-export type AppTimestamp = Timestamp | number | null;
+export type AppTimestamp = number | { toMillis?: () => number; toDate?: () => Date } | null;
 
 export interface AppSessionUser {
   uid: string;
@@ -119,12 +117,6 @@ export function maskPhoneNumber(phone: string): string {
   return `${'*'.repeat(Math.max(2, cleaned.length - 4))}${cleaned.slice(-4)}`;
 }
 
-export function normalizePhoneToAuthEmail(phone: string): string {
-  const digits = phone.replace(/[^\d+]/g, '');
-  const safeDigits = digits.replace(/\+/g, '');
-  return `u_${safeDigits}@phone.remotehelp.app`;
-}
-
 export function detectDevicePlatform(): DevicePlatform {
   if (typeof window !== 'undefined') {
     if (window.AndroidScreenShare) {
@@ -164,10 +156,10 @@ export function toMillis(ts: AppTimestamp | undefined): number {
 }
 
 export function formatTimestamp(ts: AppTimestamp | undefined): string {
-  if (!ts) return 'Just now';
+  const ms = toMillis(ts);
+  if (!ms) return 'Just now';
   try {
-    const date = typeof ts === 'number' ? new Date(ts) : ts.toDate();
-    return date.toLocaleString(undefined, {
+    return new Date(ms).toLocaleString(undefined, {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',

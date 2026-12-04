@@ -1,12 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth, testFirestoreConnection } from './firebase';
 import {
   AuthSessionPayload,
   onAppSessionChange,
   restoreServerSession,
   subscribeToCurrentProfile,
-  syncFirebaseUserToBackend,
 } from './services/dataService';
 import { UserPrivateInfo, UserProfile } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -21,7 +18,6 @@ function MainRouter() {
   const [session, setSession] = useState<AuthSessionPayload | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
-  const [firestoreConnected, setFirestoreConnected] = useState(true);
   const [viewMode, setViewMode] = useState<'user' | 'admin'>(() => {
     if (typeof window !== 'undefined' && window.location.hash.startsWith('#/admin')) {
       return 'admin';
@@ -31,10 +27,7 @@ function MainRouter() {
 
   useEffect(() => {
     let active = true;
-    const minSplash = new Promise((resolve) => window.setTimeout(resolve, 600));
-    const dbCheck = testFirestoreConnection().then((ok) => {
-      if (active) setFirestoreConnected(ok);
-    });
+    const minSplash = new Promise((resolve) => window.setTimeout(resolve, 450));
 
     const unsubAppSession = onAppSessionChange((nextSession) => {
       if (!active) return;
@@ -50,36 +43,15 @@ function MainRouter() {
 
     const bootstrapAuth = async () => {
       await restoreServerSession();
-
-      let firstAuthEventHandled = false;
-      const unsubFirebase = onAuthStateChanged(auth, async (firebaseUser) => {
-        if (!active) return;
-        if (firebaseUser) {
-          try {
-            await syncFirebaseUserToBackend(firebaseUser);
-          } catch (err) {
-            console.warn('Google account server sync unavailable:', err);
-          }
-        }
-        if (!firstAuthEventHandled) {
-          firstAuthEventHandled = true;
-          await Promise.all([minSplash, dbCheck]);
-          if (active) setInitializing(false);
-        }
-      });
-
-      return unsubFirebase;
+      await minSplash;
+      if (active) setInitializing(false);
     };
 
-    let unsubFirebaseFn: (() => void) | undefined;
-    void bootstrapAuth().then((fn) => {
-      unsubFirebaseFn = fn;
-    });
+    void bootstrapAuth();
 
     return () => {
       active = false;
       unsubAppSession();
-      unsubFirebaseFn?.();
     };
   }, []);
 
@@ -133,7 +105,7 @@ function MainRouter() {
           <h2 className="text-lg font-bold text-[#0B1D39]">Admin Access Required</h2>
           <p className="text-sm text-slate-600">
             Your signed-in account (
-            {session.sessionUser.phoneNumber || session.sessionUser.email || session.sessionUser.uid}
+            {session.sessionUser.phoneNumber || session.sessionUser.uid}
             ) does not have administrator privileges. Only authorized support administrators can
             access the Admin Console.
           </p>
@@ -158,7 +130,6 @@ function MainRouter() {
       profile={profile}
       privateInfo={privateInfo}
       isAdmin={isAdmin}
-      firestoreConnected={firestoreConnected}
       onSwitchToAdmin={() => {
         window.location.hash = '#/admin';
         setViewMode('admin');
