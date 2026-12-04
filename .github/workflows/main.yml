@@ -1,4 +1,5 @@
-workflow_dispatch]
+name: Build Android APK
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,6 +21,7 @@ jobs:
           echo '{"appId":"com.dollar.remotescreen","appName":"RemoteScreen","webDir":"dist","server":{"url":"https://vercel.app","cleartext":true}}' > capacitor.config.json
           npx cap add android
           cp -rf backup_android/app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml 2>/dev/null || true
+          sed -i 's/android:usesCleartextTraffic="false"/android:usesCleartextTraffic="true"/g' android/app/src/main/AndroidManifest.xml
           cp -rf backup_android/app/src/main/java/* android/app/src/main/java/ 2>/dev/null || true
           npx cap sync android
       - uses: actions/setup-java@v4
