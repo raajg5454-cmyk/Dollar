@@ -18,7 +18,7 @@ jobs:
           cp -r android/* backup_android/ 2>/dev/null || true
           rm -rf android capacitor.config.*
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
-          echo '{"appId":"com.dollar.remotescreen","appName":"RemoteScreen","webDir":"dist","server":{"url":"https://dollar-e6u6.onrender.com","cleartext":true}}' > capacitor.config.json
+          echo '{"appId":"com.dollar.remotescreen","appName":"RemoteScreen","webDir":"dist","server":{"url":"https://onrender.com","cleartext":true}}' > capacitor.config.json
           npx cap add android
           cp -rf backup_android/app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml 2>/dev/null || true
           sed -i 's/android:usesCleartextTraffic="false"/android:usesCleartextTraffic="true"/g' android/app/src/main/AndroidManifest.xml
@@ -28,11 +28,12 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
       - name: Build APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: RemoteScreen-APK
